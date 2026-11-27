@@ -538,26 +538,226 @@
   .progress-track { width: 100%; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .progress-fill { height: 100%; background: linear-gradient(90deg, var(--mint), var(--cyan)); width: 0%; transition: width 0.3s; }
 
-  /* Sticky Bottom Hi-Fi Player Bar */
+  /* Sticky Bottom Hi-Fi Player Bar (Mirrors Mac App PlayerBarView) */
   .player-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
-    background: var(--player-bg); backdrop-filter: blur(16px);
-    border-top: 1px solid var(--border-strong);
-    padding: 7px 16px;
+    background: var(--player-bg); backdrop-filter: blur(18px);
+    border-top: 1.5px solid rgba(20, 241, 149, 0.55);
+    padding: 0 18px;
+    height: 82px;
+    display: flex; align-items: center;
   }
   .player-inner {
-    max-width: 1760px; margin: 0 auto;
-    display: grid; grid-template-columns: minmax(190px, 1fr) minmax(260px, 1.5fr) minmax(160px, 0.75fr);
-    align-items: center; gap: 12px;
+    width: 100%; max-width: 1840px; margin: 0 auto;
+    display: grid; grid-template-columns: minmax(270px, 1fr) minmax(300px, 500px) minmax(260px, 1fr);
+    align-items: center; gap: 18px;
   }
-  @media (max-width: 820px) { .player-inner { grid-template-columns: 1fr; gap: 6px; } }
-  .np-info { display: flex; align-items: center; gap: 9px; min-width: 0; }
-  .np-art { width: 48px; height: 48px; border-radius: 5px; object-fit: cover; background: var(--surface-2); flex-shrink: 0; }
-  .transport { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-  .transport-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; }
-  .scrub-row { display: flex; align-items: center; gap: 7px; width: 100%; }
-  input[type=range] { accent-color: var(--mint); cursor: pointer; }
-  .vol-row { display: flex; align-items: center; justify-content: flex-end; gap: 7px; }
+  @media (max-width: 1060px) {
+    .player-bar { height: auto; padding: 8px 12px; }
+    .player-inner { grid-template-columns: 1fr; gap: 8px; }
+    .mac-controls-right { justify-content: center; flex-wrap: wrap; }
+  }
+  .mac-np-left { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 390px; }
+  .np-art-btn {
+    padding: 0; border: none; background: transparent; cursor: pointer;
+    flex-shrink: 0; border-radius: 8px; overflow: hidden;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.45); transition: transform 0.14s;
+  }
+  .np-art-btn:hover { transform: scale(1.04); }
+  .np-art { width: 52px; height: 52px; border-radius: 8px; object-fit: cover; background: var(--surface-2); display: block; }
+  .mac-np-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .mac-np-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .mac-np-title {
+    font-size: 13.5px; font-weight: 800; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    background: none; border: none; padding: 0; cursor: pointer; text-align: left;
+  }
+  .mac-np-title:hover { color: var(--mint); }
+  .mac-fmt-badge {
+    font-size: 9.5px; font-weight: 800; font-family: ui-monospace, monospace;
+    padding: 2px 6px; border-radius: 4px; flex-shrink: 0; white-space: nowrap;
+    background: rgba(255,255,255,0.08); color: var(--text-2);
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+  .mac-fmt-badge.hires {
+    background: rgba(245, 166, 35, 0.16); color: #F5B841;
+    border-color: rgba(245, 166, 35, 0.45);
+  }
+  .mac-fmt-badge.lossless {
+    background: rgba(0, 229, 255, 0.13); color: var(--cyan);
+    border-color: rgba(0, 229, 255, 0.35);
+  }
+  .mac-np-sub {
+    display: flex; align-items: center; gap: 5px; min-width: 0;
+    font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden;
+  }
+  .mac-link-btn {
+    background: none; border: none; padding: 0; color: inherit; font: inherit;
+    cursor: pointer; min-width: 0; max-width: 115px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mac-link-btn:hover { color: var(--mint); text-decoration: underline; }
+  .mac-link-btn.album-lnk { color: var(--text-3); max-width: 100px; }
+  .mac-link-btn.album-lnk:hover { color: var(--cyan); }
+  .mac-playcount {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+    font-size: 10.5px; font-weight: 800; font-family: ui-monospace, monospace; color: var(--text);
+  }
+  .mac-playcount .tri { color: var(--mint); font-size: 8.5px; }
+  .pop-meter {
+    display: inline-flex; align-items: flex-end; gap: 1.5px; height: 10px; flex-shrink: 0;
+  }
+  .pop-meter i {
+    display: block; width: 2px; border-radius: 1px; background: rgba(255,255,255,0.18);
+  }
+  .pop-meter i.lit { background: #F5A623; }
+  .mac-np-stars .star-btn { font-size: 11px; padding: 0 0.5px; }
+  .mac-np-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mac-subtle-ico {
+    background: none; border: none; color: var(--text-3); cursor: pointer;
+    padding: 4px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
+    transition: color 0.14s, background 0.14s;
+  }
+  .mac-subtle-ico:hover { color: var(--text); background: rgba(255,255,255,0.07); }
+  .mac-subtle-ico.active { color: var(--mint); }
+
+  /* Center Mac Transport & Scrubber */
+  .transport { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; max-width: 500px; margin: 0 auto; }
+  .transport-btns { display: flex; align-items: center; gap: 18px; justify-content: center; }
+  .mac-tbtn {
+    background: none; border: none; color: var(--text-2); cursor: pointer;
+    padding: 4px; display: inline-flex; align-items: center; justify-content: center;
+    position: relative; transition: color 0.14s, transform 0.1s;
+  }
+  .mac-tbtn:hover { color: var(--text); }
+  .mac-tbtn:active { transform: scale(0.92); }
+  .mac-tbtn.primary-skip { color: var(--text); }
+  .mac-tbtn.active { color: var(--mint); }
+  .mac-tbtn .rep-one {
+    position: absolute; top: -1px; right: -3px; font-size: 8px; font-weight: 900;
+    font-family: ui-monospace, monospace; color: var(--mint);
+  }
+  .mac-play-box {
+    width: 38px; height: 34px; border-radius: 6px;
+    background: linear-gradient(180deg, rgba(20, 241, 149, 0.14), rgba(20, 241, 149, 0.08));
+    border: 1.25px solid rgba(20, 241, 149, 0.85);
+    color: var(--mint);
+    box-shadow: 0 0 12px rgba(20, 241, 149, 0.28);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: transform 0.12s, box-shadow 0.15s, background 0.15s;
+  }
+  .mac-play-box:hover { background: rgba(20, 241, 149, 0.22); box-shadow: 0 0 16px rgba(20, 241, 149, 0.42); }
+  .mac-play-box:active { transform: scale(0.94); }
+  .mac-play-box.idle {
+    border-color: var(--border-strong); color: var(--text-3);
+    background: var(--surface-2); box-shadow: none;
+  }
+  .scrub-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .scrub-time {
+    font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--text-3);
+    width: 40px; flex-shrink: 0; user-select: none;
+  }
+  .scrub-time.left { text-align: right; }
+  .scrub-time.right { text-align: left; cursor: pointer; }
+  .scrub-time.right:hover { color: var(--text); }
+  input[type=range].mac-slider {
+    -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; height: 16px;
+  }
+  input[type=range].mac-slider::-webkit-slider-runnable-track {
+    height: 3.5px; border-radius: 999px;
+    background: linear-gradient(to right, var(--mint) 0%, var(--mint) var(--pct, 0%), rgba(255,255,255,0.22) var(--pct, 0%), rgba(255,255,255,0.22) 100%);
+  }
+  input[type=range].mac-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 13px; height: 13px; border-radius: 50%;
+    background: #A9B1BC; border: 1px solid rgba(255,255,255,0.35);
+    margin-top: -4.75px; box-shadow: 0 1px 4px rgba(0,0,0,0.6); transition: transform 0.1s, background 0.1s;
+  }
+  input[type=range].mac-slider:hover::-webkit-slider-thumb { background: #E5EAF0; transform: scale(1.1); }
+  input[type=range].mac-slider::-moz-range-track {
+    height: 3.5px; border-radius: 999px; background: rgba(255,255,255,0.22);
+  }
+  input[type=range].mac-slider::-moz-range-progress {
+    height: 3.5px; border-radius: 999px; background: var(--mint);
+  }
+  input[type=range].mac-slider::-moz-range-thumb {
+    width: 13px; height: 13px; border-radius: 50%; background: #A9B1BC; border: 1px solid rgba(255,255,255,0.35);
+  }
+
+  /* Right Mac Compact Pills + Output + Volume */
+  .mac-controls-right { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-shrink: 0; }
+  .mac-pill {
+    height: 26px; padding: 0 8px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text-2); font-size: 9.5px; font-weight: 900; font-family: ui-monospace, monospace;
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    white-space: nowrap; transition: all 0.14s;
+  }
+  .mac-pill:hover { border-color: rgba(255,255,255,0.32); color: var(--text); }
+  .mac-pill.party-pill {
+    background: rgba(255, 46, 151, 0.2); border-color: rgba(255, 46, 151, 0.65); color: var(--magenta);
+  }
+  .mac-pill.xf-on {
+    background: rgba(245, 166, 35, 0.18); border-color: rgba(245, 166, 35, 0.6); color: #FFB347;
+  }
+  .mac-pill.xf-active {
+    background: rgba(20, 241, 149, 0.24); border-color: var(--mint); color: var(--mint);
+  }
+  .mac-pill.mini-pill { border-color: rgba(20, 241, 149, 0.42); }
+  .mac-pill.mini-pill.on { background: rgba(20, 241, 149, 0.2); border-color: var(--mint); color: var(--mint); }
+  .mac-pill.out-on {
+    background: rgba(20, 241, 149, 0.18); border-color: rgba(20, 241, 149, 0.65); color: var(--mint);
+  }
+  .mac-pill .out-dot { width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--mint); }
+  .vol-row { display: flex; align-items: center; gap: 5px; }
+
+  /* Floating Footer Popovers (XF, Queue, Output, Add-to-Playlist) */
+  .footer-popover {
+    position: fixed; bottom: 90px; right: 18px; z-index: 65;
+    width: 310px; max-width: calc(100vw - 24px);
+    background: var(--surface); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 14px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.68);
+  }
+  .footer-popover.left-anchored { right: auto; left: 18px; }
+  .xf-presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-top: 8px; }
+  .xf-preset-btn {
+    padding: 5px 0; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text-2);
+    font-size: 10.5px; font-weight: 800; font-family: ui-monospace, monospace; cursor: pointer;
+  }
+  .xf-preset-btn.active { background: rgba(255,179,71,0.22); border-color: rgba(255,179,71,0.65); color: #FFB347; }
+
+  /* Floating Winamp-style Mini Player Deck */
+  .mini-deck {
+    position: fixed; bottom: 92px; right: 18px; z-index: 62;
+    width: 330px; max-width: calc(100vw - 24px);
+    background: #080B12; border: 1.5px solid rgba(20, 241, 149, 0.6);
+    border-radius: 8px; padding: 10px 12px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 18px rgba(20, 241, 149, 0.14);
+  }
+  .mini-deck-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+  .mini-deck-title { font-size: 10px; font-weight: 900; font-family: ui-monospace, monospace; letter-spacing: 1px; color: var(--mint); }
+  .mini-lcd {
+    background: #030508; border: 1px solid rgba(20, 241, 149, 0.28); border-radius: 5px;
+    padding: 7px 9px; display: flex; align-items: center; gap: 9px; margin-bottom: 8px;
+  }
+  .mini-lcd canvas { width: 92px; height: 32px; display: block; flex-shrink: 0; }
+  .mini-lcd-info { min-width: 0; flex: 1; }
+  .mini-lcd-track { font-size: 11.5px; font-weight: 800; color: var(--mint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, monospace; }
+  .mini-lcd-time { font-size: 10px; color: var(--cyan); font-family: ui-monospace, monospace; margin-top: 2px; }
+  .mini-deck-btns { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+  /* Remote URL Row helper */
+  .url-row-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  }
+  .url-link-code {
+    font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--cyan);
+    word-break: break-all; text-decoration: none; font-weight: 700;
+  }
+  .url-link-code:hover { text-decoration: underline; }
 
   /* Modal */
   .modal-backdrop {
@@ -620,9 +820,11 @@
         <button class="nav-tab" id="partyNavBtn" data-tab="party" onclick="switchTab('party')">
           <span class="dot dim" id="partyNavDot"></span> Party Mode
         </button>
-        <button class="nav-tab" data-tab="server" onclick="switchTab('server')">Server &amp; Indexing</button>
-        <button class="nav-tab" data-tab="settings" onclick="switchTab('settings')">Settings</button>
+        <button class="nav-tab" id="serverNavBtn" data-tab="server" onclick="switchTab('server')">Server &amp; Indexing</button>
+        <button class="nav-tab" id="settingsNavBtn" data-tab="settings" onclick="switchTab('settings')">Settings</button>
       </nav>
+      <span class="badge dim hidden" id="userSessionBadge" title="Signed-in session"></span>
+      <button class="btn btn-dim btn-sm hidden" id="signOutBtn" onclick="signOutSession()" title="Sign out of remote session">Sign Out</button>
       <select id="headerThemeSelect" class="search-input" style="width:auto;padding:6px 9px;font-size:11.5px;font-weight:700;" onchange="applyTheme(this.value)" title="Color &amp; Style Theme">
         <option value="obsidian-black">Obsidian Black</option>
         <option value="neon-echo">Neon Echo</option>
@@ -755,8 +957,9 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-amber" id="djPlayToggleBtn" onclick="toggleDJBroadcast()"><svg class="ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg> Go On Air</button>
-            <button class="btn btn-dim" onclick="openDLNACastModal('dj')" title="Cast Live DJ Radio to DLNA speakers, AVRs &amp; TVs"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg> Cast / DLNA</button>
-            <button class="btn btn-dim" onclick="switchTab('settings')"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> DJ Voice &amp; Settings</button>
+            <button class="btn btn-cyan" id="djShareURLBtn" onclick="openRadioShareModal()" title="Open &amp; share URL-only Radio DJ streaming player"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg> Radio Stream URL</button>
+            <button class="btn btn-dim" id="djCastBtn" onclick="openDLNACastModal('dj')" title="Cast Live DJ Radio to DLNA speakers, AVRs &amp; TVs"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg> Cast / DLNA</button>
+            <button class="btn btn-dim" id="djSettingsBtn" onclick="switchTab('settings')"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> DJ Voice &amp; Settings</button>
           </div>
         </div>
 
@@ -1112,74 +1315,144 @@
         </div>
       </div>
 
-      <!-- REMOTE ACCESS (CLOUDFLARE TUNNEL & UPnP/NAT-PMP) + DLNA CASTING -->
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px;margin-top:16px;">
-        <div class="card" style="border-color:rgba(0,229,255,0.32);">
+      <!-- REMOTE ACCESS (CLOUDFLARE ONE-DOMAIN NAT TUNNEL + USERS) + DLNA CASTING -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(350px,1fr));gap:16px;margin-top:16px;">
+        <div class="card" style="border-color:rgba(0,229,255,0.38);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-            <div class="card-title" style="margin:0;color:var(--cyan);">REMOTE ACCESS · CLOUDFLARE TUNNEL &amp; UPnP ROUTING</div>
-            <button class="btn btn-dim btn-sm" onclick="refreshRemoteStatus()">Refresh Status</button>
+            <div class="card-title" style="margin:0;color:var(--cyan);">CLOUDFLARE NAT REMOTE ACCESS · ONE DOMAIN</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="badge dim" id="cfStatusBadge">OFF</span>
+              <button class="btn btn-dim btn-sm" onclick="refreshRemoteStatus()">Refresh</button>
+            </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:11px;">
-            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:8px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;cursor:pointer;">
-                  <input type="checkbox" id="setCFEnabled" />
-                  Cloudflare Tunnel (HTTPS · Zero Open Ports)
-                </label>
-                <span class="badge dim" id="cfStatusBadge">OFF</span>
-              </div>
+            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:9px;">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;cursor:pointer;">
+                <input type="checkbox" id="setCFEnabled" />
+                Enable Cloudflare Tunnel (NAT traversal · Zero open router ports · Automatic HTTPS)
+              </label>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                 <div>
                   <div class="stat-k" style="margin-bottom:3px;">Tunnel Mode</div>
                   <select id="setCFMode" class="search-input" onchange="onCFModeChange()">
-                    <option value="quick">Quick Tunnel (instant trycloudflare.com)</option>
-                    <option value="token">Named Tunnel (custom domain token)</option>
+                    <option value="token">Named Tunnel (One Custom Domain)</option>
+                    <option value="quick">Quick Tunnel (Single trycloudflare.com)</option>
                   </select>
                 </div>
-                <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:4px;">
-                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="setCFExposeDJ" checked /> Expose DJ Radio &amp; Web App</label>
-                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" id="setCFExposeParty" checked /> Expose Party Mode (HTTPS)</label>
+                <div id="cfDomainWrap">
+                  <div class="stat-k" style="margin-bottom:3px;">Single Public Domain</div>
+                  <input id="setCFPublicDomain" class="search-input" placeholder="echo.yourdomain.com" />
                 </div>
               </div>
-              <div id="cfTokenWrap" class="hidden">
+              <div id="cfTokenWrap">
                 <div class="stat-k" style="margin-bottom:3px;">Cloudflare Tunnel Token <span id="cfTokenMask" class="mono"></span></div>
                 <input id="setCFToken" class="search-input" type="password" placeholder="eyJ... (leave blank to keep saved token)" />
-              </div>
-              <div id="cfLiveURLs" class="mono" style="font-size:11.5px;display:flex;flex-direction:column;gap:4px;"></div>
-            </div>
-
-            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:8px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;cursor:pointer;">
-                  <input type="checkbox" id="setUPnPEnabled" />
-                  UPnP-IGD / NAT-PMP Auto Port-Forwarding
-                </label>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <span class="badge dim" id="upnpStatusBadge">OFF</span>
-                  <button class="btn btn-dim btn-sm" onclick="syncUPnPNow()">Sync Ports</button>
+                <div class="mono" style="font-size:10.5px;margin-top:4px;color:var(--text-3);">
+                  In Cloudflare Zero Trust → Tunnels → Public Hostname: route your ONE domain to <strong style="color:var(--mint);">http://127.0.0.1:__ECHO_API_PORT__</strong>. All login, public, player &amp; radio DJ URLs share this single domain.
                 </div>
               </div>
-              <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setUPnPParty" checked /> Open Party Mode Port</label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setUPnPDJ" /> Open DJ Radio / Web UI Port</label>
+              <div id="cfLiveStatusLine" class="mono" style="font-size:11.5px;"></div>
+            </div>
+
+            <!-- Unified Access Policies under the One Domain -->
+            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:9px;">
+              <div class="stat-k" style="color:var(--mint);">REMOTE ACCESS POLICIES (ALL UNDER ONE DOMAIN)</div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setAllowUserLogin" checked /> User-Based Login (/login)</label>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setAllowPINLogin" checked /> Admin PIN Fallback</label>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--mint);"><input type="checkbox" id="setRequirePINRemote" checked /> Require Login on Root / Admin</label>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;">
-                <div><div class="stat-k" style="margin-bottom:3px;">Party Ext Port</div><input id="setUPnPExtParty" class="search-input" type="number" min="0" max="65535" placeholder="53333" /></div>
-                <div><div class="stat-k" style="margin-bottom:3px;">DJ Ext Port</div><input id="setUPnPExtDJ" class="search-input" type="number" min="0" max="65535" placeholder="48721" /></div>
-                <div><div class="stat-k" style="margin-bottom:3px;">Router IP (optional)</div><input id="setUPnPGW" class="search-input" placeholder="Auto-discover" /></div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;">
+                <div>
+                  <div class="stat-k" style="margin-bottom:3px;">Player via URL (/player)</div>
+                  <select id="setPlayerURLAccess" class="search-input">
+                    <option value="token">URL-Only Secret Link</option>
+                    <option value="public">Public Open URL</option>
+                    <option value="login">User Login Required</option>
+                    <option value="off">Disabled Remotely</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="stat-k" style="margin-bottom:3px;">Radio DJ Streaming Player (/radio)</div>
+                  <select id="setRadioDJURLAccess" class="search-input">
+                    <option value="token">URL-Only Secret Link</option>
+                    <option value="public">Public Open URL</option>
+                    <option value="login">User Login Required</option>
+                    <option value="off">Disabled Remotely</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="stat-k" style="margin-bottom:3px;">Public Party Mode (/party)</div>
+                  <select id="setPublicPartyAccess" class="search-input">
+                    <option value="public">Public Open URL</option>
+                    <option value="token">URL-Only Secret Link</option>
+                    <option value="login">User Login Required</option>
+                    <option value="off">Disabled Remotely</option>
+                  </select>
+                </div>
               </div>
-              <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;color:var(--mint);">
-                <input type="checkbox" id="setRequirePINRemote" checked />
-                Require 6-digit Pairing PIN login for all remote (WAN/Tunnel) visitors
-              </label>
-              <div id="upnpLiveSummary" class="mono" style="font-size:11.5px;"></div>
+              <div id="cfUnifiedURLs" style="display:flex;flex-direction:column;gap:6px;margin-top:2px;"></div>
+            </div>
+
+            <!-- Optional Legacy UPnP / NAT-PMP tucked cleanly in details -->
+            <details style="padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-2);display:flex;align-items:center;justify-content:space-between;">
+                <span>Legacy Router UPnP-IGD / NAT-PMP (Optional · Not needed with Cloudflare)</span>
+                <span class="badge dim" id="upnpStatusBadge">OFF</span>
+              </summary>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:9px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+                    <input type="checkbox" id="setUPnPEnabled" /> Enable UPnP / NAT-PMP Auto Port-Forwarding
+                  </label>
+                  <button class="btn btn-dim btn-sm" onclick="syncUPnPNow()">Sync Ports</button>
+                </div>
+                <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;">
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setUPnPParty" checked /> Open Party Port</label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="setUPnPDJ" /> Open API/Web Port</label>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;">
+                  <div><div class="stat-k" style="margin-bottom:3px;">Party Ext Port</div><input id="setUPnPExtParty" class="search-input" type="number" min="0" max="65535" placeholder="53333" /></div>
+                  <div><div class="stat-k" style="margin-bottom:3px;">DJ Ext Port</div><input id="setUPnPExtDJ" class="search-input" type="number" min="0" max="65535" placeholder="48721" /></div>
+                  <div><div class="stat-k" style="margin-bottom:3px;">Router IP</div><input id="setUPnPGW" class="search-input" placeholder="Auto-discover" /></div>
+                </div>
+                <div id="upnpLiveSummary" class="mono" style="font-size:11px;"></div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- USER ACCOUNTS FOR USER-BASED REMOTE LOGIN -->
+        <div class="card" style="border-color:rgba(20,241,149,0.34);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+            <div class="card-title" style="margin:0;color:var(--mint);">USER ACCOUNTS · REMOTE LOGIN URLS</div>
+            <button class="btn btn-dim btn-sm" onclick="loadUsersList()">Refresh Users</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:8px;">
+              <div class="stat-k">ADD USER ACCOUNT</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <input id="newUserName" class="search-input" placeholder="Username (e.g. alex)" autocomplete="off" />
+                <input id="newUserDisplay" class="search-input" placeholder="Display Name (optional)" autocomplete="off" />
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 130px auto;gap:8px;">
+                <input id="newUserPass" class="search-input" type="password" placeholder="Password (min 4 chars)" autocomplete="new-password" />
+                <select id="newUserRole" class="search-input">
+                  <option value="user">User (Player)</option>
+                  <option value="admin">Admin (Full)</option>
+                </select>
+                <button class="btn btn-mint btn-sm" onclick="createUserAccount()">Add User</button>
+              </div>
+            </div>
+            <div id="usersListWrap" style="display:flex;flex-direction:column;gap:6px;">
+              <div class="mono" style="font-size:11.5px;">Loading user accounts…</div>
             </div>
           </div>
         </div>
 
-        <div class="card" style="border-color:rgba(20,241,149,0.32);">
+        <div class="card" style="border-color:rgba(255,179,71,0.32);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-            <div class="card-title" style="margin:0;color:var(--mint);">DLNA / UPnP CASTING &amp; LIVE RADIO STREAMS</div>
+            <div class="card-title" style="margin:0;color:var(--amber);">DLNA / UPnP CASTING &amp; LIVE RADIO STREAMS</div>
             <button class="btn btn-cyan btn-sm" id="dlnaScanBtn" onclick="scanDLNARenderers()">Scan LAN Speakers</button>
           </div>
           <div style="display:flex;flex-direction:column;gap:10px;">
@@ -1192,7 +1465,7 @@
               <input id="setDLNAName" class="search-input" placeholder="My Echo Radio" />
             </div>
             <div style="padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;display:flex;flex-direction:column;gap:6px;">
-              <div class="stat-k">DIRECT LIVE HTTP / ICY RADIO STREAMS (VLC · SONOS · WIIM · AVR)</div>
+              <div class="stat-k">LAN LIVE HTTP / ICY RADIO STREAMS (VLC · SONOS · WIIM · AVR)</div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                 <span class="mono" style="font-size:11.5px;">DJ Radio: <strong id="streamDJURL" style="color:var(--amber);">http://__ECHO_HOST__:__ECHO_API_PORT__/stream/dj.mp3</strong> <span id="streamDJListeners"></span></span>
                 <button class="btn btn-dim btn-sm" onclick="copyText(document.getElementById('streamDJURL').textContent)">Copy</button>
@@ -1281,39 +1554,134 @@
   <div class="modal-card" id="modalBody"></div>
 </div>
 
-<!-- STICKY BOTTOM HI-FI PLAYER BAR -->
-<footer class="player-bar">
-  <div class="player-inner">
-    <div class="np-info">
-      <img id="npArt" class="np-art" src="/icon.png" alt="" />
-      <div style="min-width:0;">
-        <div class="track-name" id="npTitle">Ready to play</div>
-        <div class="track-artist" id="npArtist">Pick any album, track, or start DJ Radio</div>
-      </div>
-      <span class="badge hidden" id="npBadge"></span>
-    </div>
+<!-- FLOATING FOOTER POPOVER (XF, Queue, Output, Playlist Add) -->
+<div id="footerPopover" class="footer-popover hidden"></div>
 
-    <div class="transport">
-      <div class="transport-btns">
-        <button class="icon-btn" onclick="prevTrack()" title="Previous track"><svg class="ico ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor"/><line x1="5" y1="19" x2="5" y2="5"/></svg></button>
-        <button class="btn btn-mint" id="playPauseBtn" onclick="togglePlay()"><svg class="ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg> Play</button>
-        <button class="icon-btn" onclick="nextTrack()" title="Next track"><svg class="ico ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg></button>
-        <button class="icon-btn" id="shuffleBtn" onclick="toggleShuffle()" title="Toggle shuffle"><svg class="ico ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
-        <button class="btn btn-dim btn-sm" onclick="openQueueModal()">Queue (<span id="queueLen">0</span>)</button>
-      </div>
-      <div class="scrub-row">
-        <span class="mono" id="curTime">0:00</span>
-        <input id="scrubSlider" type="range" min="0" max="100" value="0" style="flex:1;" oninput="seekToPct(this.value)" />
-        <span class="mono" id="totTime" title="Time remaining">-0:00</span>
-      </div>
-    </div>
-
-    <div class="vol-row">
-      <span class="mono" id="volLabel">VOL</span>
-      <input id="volSlider" type="range" min="0" max="1" step="0.02" value="0.85" style="width:110px;" oninput="setVolume(this.value)" />
+<!-- FLOATING WINAMP-STYLE MINI PLAYER DECK -->
+<div id="miniPlayerDeck" class="mini-deck hidden">
+  <div class="mini-deck-top">
+    <span class="mini-deck-title">MY ECHO · MINI DECK</span>
+    <div style="display:flex;gap:5px;">
+      <button type="button" class="mac-subtle-ico" onclick="toggleMiniPlayer(false)" title="Close Mini Deck" style="padding:2px;">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
   </div>
-  <!-- Dual Decks for true DJ Crossfading + Dedicated Broadcast DJ Voice Deck -->
+  <div class="mini-lcd">
+    <canvas id="miniSpecCanvas" width="92" height="32"></canvas>
+    <div class="mini-lcd-info">
+      <div class="mini-lcd-track" id="miniTrackText">NOT PLAYING</div>
+      <div class="mini-lcd-time" id="miniTimeText">0:00 / 0:00</div>
+    </div>
+  </div>
+  <div class="mini-deck-btns">
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button type="button" class="mac-pill" onclick="prevTrack()" title="Previous">⏮</button>
+      <button type="button" class="mac-pill out-on" id="miniPlayBtn" onclick="togglePlay()" title="Play/Pause">▶</button>
+      <button type="button" class="mac-pill" onclick="nextTrack()" title="Next">⏭</button>
+    </div>
+    <span class="mono" id="miniFmtText" style="font-size:10px;color:#F5B841;"></span>
+  </div>
+</div>
+
+<!-- STICKY BOTTOM HI-FI PLAYER BAR (Mac App PlayerBarView Mirror) -->
+<footer class="player-bar">
+  <div class="player-inner">
+    <!-- Left: Artwork, Title + Hi-Res Badge, Artist · Album · Plays · Popularity · Stars + Quick Actions -->
+    <div class="mac-np-left">
+      <button type="button" class="np-art-btn" onclick="openCurrentTrackAlbum()" title="Open current album &amp; artwork">
+        <img id="npArt" class="np-art" src="/icon.png" alt="" />
+      </button>
+      <div class="mac-np-meta">
+        <div class="mac-np-top">
+          <button type="button" class="mac-np-title" id="npTitle" onclick="openCurrentTrackAlbum()" title="Open album">Not Playing</button>
+          <span class="mac-fmt-badge hidden" id="npBadge"></span>
+        </div>
+        <div class="mac-np-sub" id="npSubRow">
+          <button type="button" class="mac-link-btn" id="npArtist" onclick="openCurrentTrackArtist()">Pick any album, track, or start DJ Radio</button>
+          <span id="npAlbumSep" class="hidden">·</span>
+          <button type="button" class="mac-link-btn album-lnk hidden" id="npAlbumLink" onclick="openCurrentTrackAlbum()"></button>
+          <span id="npPlaySep" class="hidden">·</span>
+          <span class="mac-playcount hidden" id="npPlayCount" title="User play count"><span class="tri">▶</span><span id="npPlayCountNum">0</span></span>
+          <span id="npPopSep" class="hidden">·</span>
+          <span class="pop-meter hidden" id="npPopMeter" title="Track popularity"></span>
+          <span id="npStarSep" class="hidden">·</span>
+          <span class="mac-np-stars hidden" id="npStarsWrap"></span>
+        </div>
+      </div>
+      <div class="mac-np-actions hidden" id="npQuickActions">
+        <button type="button" class="mac-subtle-ico" id="npAddPlBtn" onclick="toggleFooterPopover('playlist', this)" title="Add current track to a playlist">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        </button>
+        <button type="button" class="mac-subtle-ico" id="npAddDJBtn" onclick="addCurrentTrackToDJ()" title="Queue current track in AI Radio DJ">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 0 1 5.12-2.12L15 9"/><path d="M15 14a3 3 0 0 1-5.12 2.12L9 15"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Center: Shuffle · Prev · Signature Play/Pause Box · Next · Repeat + Scrubber -->
+    <div class="transport">
+      <div class="transport-btns">
+        <button type="button" class="mac-tbtn" id="shuffleBtn" onclick="toggleShuffle()" title="Toggle shuffle">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+        </button>
+        <button type="button" class="mac-tbtn primary-skip" onclick="prevTrack()" title="Previous track (or restart)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="2.6" height="14" rx="1"/><polygon points="20 5 9 12 20 19 20 5"/></svg>
+        </button>
+        <button type="button" class="mac-play-box idle" id="playPauseBtn" onclick="togglePlay()" title="Play / Pause">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </button>
+        <button type="button" class="mac-tbtn primary-skip" onclick="nextTrack()" title="Next track">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="4 5 15 12 4 19 4 5"/><rect x="17.4" y="5" width="2.6" height="14" rx="1"/></svg>
+        </button>
+        <button type="button" class="mac-tbtn" id="repeatBtn" onclick="cycleRepeatMode()" title="Cycle repeat mode (Off → All → One)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          <span class="rep-one hidden" id="repeatOneBadge">1</span>
+        </button>
+      </div>
+      <div class="scrub-row">
+        <span class="scrub-time left" id="curTime">0:00</span>
+        <input id="scrubSlider" class="mac-slider" type="range" min="0" max="100" step="0.1" value="0" style="flex:1;" oninput="seekToPct(this.value)" />
+        <span class="scrub-time right" id="totTime" onclick="toggleRemainingTimeMode()" title="Click to toggle total / remaining time">0:00</span>
+      </div>
+    </div>
+
+    <!-- Right: PARTY · XF 6s · MINI · Queue · Output · Mute + Volume -->
+    <div class="mac-controls-right">
+      <button type="button" class="mac-pill party-pill hidden" id="footerPartyPill" onclick="switchTab('party')" title="Party Mode is LIVE — open Party Mode">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>
+        PARTY
+      </button>
+
+      <button type="button" class="mac-pill" id="footerXFPill" onclick="toggleFooterPopover('xf', this)" title="Playback Crossfade settings">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 6 12 9 4 14 20 17 12 22 12"/></svg>
+        <span id="footerXFLabel">XF</span>
+      </button>
+
+      <button type="button" class="mac-pill mini-pill" id="footerMiniPill" onclick="toggleMiniPlayer()" title="Toggle compact floating Mini Player deck with live spectrum analyzer">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        MINI
+      </button>
+
+      <button type="button" class="mac-pill" id="footerQueuePill" onclick="toggleFooterPopover('queue', this)" title="Open Play Queue popover">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.2" fill="currentColor"/><circle cx="4" cy="12" r="1.2" fill="currentColor"/><circle cx="4" cy="18" r="1.2" fill="currentColor"/></svg>
+        <span id="queueLen">0</span>
+      </button>
+
+      <button type="button" class="mac-pill out-on" id="footerOutputPill" onclick="toggleFooterPopover('output', this)" title="Audio Output &amp; DLNA Casting">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg>
+        <span class="out-dot" id="footerOutDot"></span>
+      </button>
+
+      <div class="vol-row">
+        <button type="button" class="mac-subtle-ico" id="footerMuteBtn" onclick="toggleMute()" title="Mute / Unmute" style="padding:3px;">
+          <svg id="footerVolSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <input id="volSlider" class="mac-slider" type="range" min="0" max="1" step="0.02" value="0.85" style="width:88px;" oninput="setVolume(this.value)" />
+      </div>
+    </div>
+  </div>
+  <!-- Dual Decks for true DJ & Normal Equal-Power Crossfading + Dedicated Broadcast DJ Voice Deck -->
   <audio id="deckA" preload="auto"></audio>
   <audio id="deckB" preload="auto"></audio>
   <audio id="djVoiceEl" preload="auto"></audio>
@@ -1328,6 +1696,13 @@
 <script>
 const PIN = "__ECHO_PAIRING_PIN__";
 const HEADERS = PIN ? { "X-Echo-Token": PIN } : {};
+const USER_ROLE = "__ECHO_USER_ROLE__" || "admin";
+const USER_NAME = "__ECHO_USER_NAME__" || "";
+const AUTH_KIND = "__ECHO_AUTH_KIND__" || "lan";
+const VIEW_MODE = "__ECHO_VIEW_MODE__" || "full";
+const IS_REMOTE = "__ECHO_IS_REMOTE__" === "true";
+const IS_ADMIN = USER_ROLE === "admin" && VIEW_MODE !== "player";
+const CAN_MUTATE = USER_ROLE === "admin" || USER_ROLE === "user";
 
 // Flat borderless monochrome inline SVG icon set
 const ICONS = {
@@ -1376,6 +1751,7 @@ deckB.volume = 0;
 djVoice.volume = Math.min(1, masterVolume * 1.05);
 
 let audioCtx = null;
+let audioAnalyser = null;
 let webAudioReady = false;
 const deckGainMap = new WeakMap();
 function initWebAudio() {
@@ -1393,7 +1769,11 @@ function initWebAudio() {
     limiter.ratio.value = 12;
     limiter.attack.value = 0.003;
     limiter.release.value = 0.12;
-    limiter.connect(audioCtx.destination);
+    audioAnalyser = audioCtx.createAnalyser();
+    audioAnalyser.fftSize = 64;
+    audioAnalyser.smoothingTimeConstant = 0.76;
+    limiter.connect(audioAnalyser);
+    audioAnalyser.connect(audioCtx.destination);
 
     [deckA, deckB, djVoice].forEach(el => {
       const src = audioCtx.createMediaElementSource(el);
@@ -1454,7 +1834,7 @@ let djWaitingForBreak = null;
 let djActionGen = 0;
 let djDragFromIdx = null;
 let isDraggingDJSlot = false;
-let userPaused = false;
+let userPaused = true;
 let consecutiveTrackErrors = 0;
 let decksPrimed = false;
 let lastPlaybackProgressTs = 0;
@@ -1475,21 +1855,25 @@ function primeAudioDecks() {
       const p = el.play();
       if (p && typeof p.then === "function") {
         p.then(() => {
+          el.muted = false;
+          if (el.src !== SILENT_WAV_URI) return;
           el.pause();
           el.removeAttribute("src");
           el.load();
-          el.muted = false;
           setDeckVolume(el, prevVol);
         }).catch(() => {
-          el.removeAttribute("src");
           el.muted = false;
+          if (el.src !== SILENT_WAV_URI) return;
+          el.removeAttribute("src");
           setDeckVolume(el, prevVol);
         });
       } else {
-        el.pause();
-        el.removeAttribute("src");
         el.muted = false;
-        setDeckVolume(el, prevVol);
+        if (el.src === SILENT_WAV_URI) {
+          el.pause();
+          el.removeAttribute("src");
+          setDeckVolume(el, prevVol);
+        }
       }
     } catch (e) {}
   });
@@ -1558,14 +1942,37 @@ let advBPMMax = "";
 let djProfiles = [];
 let lastPersistSaveTs = 0;
 let pendingRestoreResume = null; // { timeSec, wasPlaying, title }
+let pendingRestoreAutoPlay = false;
+let pendingRestoreSeekSec = null;
+let isRestoringState = false;
+let restoreAbortedByUser = false;
 let djPendingTrackAfterIntro = null; // Used when vocalStartSec < 3.5s so DJ doesn't talk over immediate singing!
 
+function clearPendingRestoreResume() {
+  pendingRestoreResume = null;
+  pendingRestoreAutoPlay = false;
+  const banner = document.getElementById("resumeBanner");
+  if (banner) banner.classList.add("hidden");
+}
+
+function isPlaybackActive() {
+  if (userPaused) return false;
+  const deckPlaying = !activeDeck.paused && !!activeDeck.src && activeDeck.src !== SILENT_WAV_URI;
+  const voicePlaying = !!djSpeakingBreak && !djVoice.paused && !!djVoice.src && djVoice.src !== SILENT_WAV_URI;
+  return deckPlaying || voicePlaying || pendingRestoreAutoPlay || !!(pendingRestoreResume && pendingRestoreResume.wasPlaying);
+}
+
 function savePersistentState(force = false) {
+  if (isRestoringState) return;
   const now = Date.now();
   if (!force && now - lastPersistSaveTs < 650) return;
   lastPersistSaveTs = now;
   try {
-    const curSec = isFinite(activeDeck.currentTime) ? activeDeck.currentTime : 0;
+    const deckSec = isFinite(activeDeck.currentTime) ? activeDeck.currentTime : 0;
+    const curSec = (deckSec === 0 && pendingRestoreSeekSec !== null)
+      ? pendingRestoreSeekSec
+      : (deckSec === 0 && pendingRestoreResume?.timeSec ? pendingRestoreResume.timeSec : deckSec);
+    const playing = isPlaybackActive();
     const snap = {
       v: 1,
       savedAt: now,
@@ -1588,8 +1995,9 @@ function savePersistentState(force = false) {
       playQueue: playQueue.slice(0, 200),
       currentTrackObj,
       currentTime: curSec,
-      wasPlaying: !activeDeck.paused && !!activeDeck.src,
-      djActive,
+      wasPlaying: playing,
+      userPaused: !playing,
+      djActive: djActive && playing,
       djCurrentIndex: djState?.currentIndex || 0,
       djProfileId: djState?.profileId || document.getElementById("djQuickProfileSelect")?.value || ""
     };
@@ -1839,14 +2247,49 @@ async function generateRandomQueue() {
 
 // --- Tabs ---
 function switchTab(tab) {
+  if (!IS_ADMIN && (tab === "server" || tab === "settings")) tab = "library";
   currentTab = tab;
   document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  ["library", "dj", "party", "server", "settings"].forEach(t => document.getElementById("tab-" + t).classList.toggle("hidden", t !== tab));
+  ["library", "dj", "party", "server", "settings"].forEach(t => document.getElementById("tab-" + t)?.classList.toggle("hidden", t !== tab));
   if (tab === "dj") { ensureDJOptions().then(refreshDJState); }
   if (tab === "party") refreshParty();
-  if (tab === "server") refreshServerStatus();
-  if (tab === "settings") { ensureDJOptions().then(loadSettingsForm); }
+  if (tab === "server" && IS_ADMIN) refreshServerStatus();
+  if (tab === "settings" && IS_ADMIN) { ensureDJOptions().then(loadSettingsForm); loadUsersList(); }
   savePersistentState(true);
+}
+
+async function signOutSession() {
+  try { await fetch("/api/v2/auth/logout", { method: "POST" }); } catch (e) {}
+  window.location.href = "/login";
+}
+
+function applySessionRoleUI() {
+  const topMeta = document.getElementById("topMeta");
+  const badge = document.getElementById("userSessionBadge");
+  const signOutBtn = document.getElementById("signOutBtn");
+  if (!IS_ADMIN) {
+    document.getElementById("serverNavBtn")?.classList.add("hidden");
+    document.getElementById("settingsNavBtn")?.classList.add("hidden");
+    document.getElementById("djSettingsBtn")?.classList.add("hidden");
+    document.getElementById("djCastBtn")?.classList.add("hidden");
+    document.getElementById("djShareURLBtn")?.classList.add("hidden");
+    if (topMeta) {
+      topMeta.textContent = VIEW_MODE === "player"
+        ? "Web Player · Remote Stream"
+        : (USER_NAME ? `Signed in as ${USER_NAME}` : "Remote Web Player");
+    }
+  } else if (IS_REMOTE && topMeta) {
+    topMeta.textContent = USER_NAME ? `Remote Admin · ${USER_NAME}` : "Remote Admin";
+  }
+  if (USER_NAME && (IS_REMOTE || AUTH_KIND === "user" || AUTH_KIND === "player_url" || AUTH_KIND === "public_player")) {
+    if (badge) {
+      badge.textContent = `${USER_NAME}${USER_ROLE === "admin" ? " · ADMIN" : (USER_ROLE === "player" ? " · PLAYER" : "")}`;
+      badge.className = USER_ROLE === "admin" ? "badge mint" : "badge dim";
+    }
+    if (signOutBtn && (AUTH_KIND === "user" || AUTH_KIND === "pin")) {
+      signOutBtn.classList.remove("hidden");
+    }
+  }
 }
 
 // --- Group Header Bucketing for Library ---
@@ -2282,8 +2725,14 @@ function clearActiveQueue() {
   if (playbackMode === "dj") {
     clearDJSession(false);
   } else {
+    restoreAbortedByUser = true;
+    isRestoringState = false;
+    userPaused = true;
+    clearPendingRestoreResume();
+    pendingRestoreSeekSec = null;
     playQueue = []; playIndex = -1; currentTrackObj = null;
     stopAllAudio(); updateQueueCount(); syncPlayingRows();
+    savePersistentState(true);
     closeModal();
   }
 }
@@ -2309,6 +2758,9 @@ function stopAllAudio() {
   djWaitingForBreak = null;
   cancelVolumeRamp(deckA);
   cancelVolumeRamp(deckB);
+  [deckA, deckB, djVoice].forEach(el => {
+    if (el._plingTimers) { el._plingTimers.forEach(t => clearTimeout(t)); el._plingTimers = null; }
+  });
   try { deckA.pause(); } catch(e) {}
   try { deckB.pause(); } catch(e) {}
   try { djVoice.pause(); } catch(e) {}
@@ -2316,21 +2768,531 @@ function stopAllAudio() {
   updateDJTeleprompterUI(null);
 }
 
+// Mac App Footer Player Bar State & Helpers
+let repeatMode = localStorage.getItem("echo_repeat_mode") || "off"; // "off" | "all" | "one"
+let isMuted = false;
+let showRemainingTime = false;
+let xfEnabled = localStorage.getItem("echo_xf_enabled") === "1";
+let xfDurationSec = Math.max(1, Math.min(12, parseInt(localStorage.getItem("echo_xf_sec") || "6", 10) || 6));
+let normalCrossfading = false;
+let normalCrossfadeTimer = null;
+let activeFooterPopover = null;
+let miniPlayerOpen = false;
+let miniAnimFrame = null;
+let selectedOutputSinkId = "";
+let trackPlayReportedId = null;
+
+function setSliderFill(el, pct) {
+  if (!el) return;
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  el.style.setProperty("--pct", clamped.toFixed(1) + "%");
+}
+
+function renderPlayPauseButton(playing) {
+  const btn = document.getElementById("playPauseBtn");
+  const hasTrack = !!(currentTrackObj || playQueue.length || djState?.slots?.length);
+  if (btn) {
+    btn.classList.toggle("idle", !hasTrack);
+    btn.innerHTML = playing
+      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>`
+      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="margin-left:1.5px;"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+  }
+  const miniBtn = document.getElementById("miniPlayBtn");
+  if (miniBtn) miniBtn.textContent = playing ? "❚❚" : "▶";
+}
+
+function renderPopularityBars(pop) {
+  const score = Number(pop || 0);
+  if (!score || score <= 0) return "";
+  const litCount = Math.max(1, Math.min(5, Math.ceil((score / 100) * 5)));
+  const heights = [4, 5.5, 7, 8.5, 10];
+  return heights.map((h, i) => `<i class="${i < litCount ? "lit" : ""}" style="height:${h}px;"></i>`).join("");
+}
+
+function renderRepeatButton() {
+  const btn = document.getElementById("repeatBtn");
+  const badge = document.getElementById("repeatOneBadge");
+  if (btn) {
+    btn.classList.toggle("active", repeatMode !== "off");
+    btn.title = `Repeat: ${repeatMode === "one" ? "Repeat One" : (repeatMode === "all" ? "Repeat All" : "Off")} (click to cycle)`;
+  }
+  if (badge) badge.classList.toggle("hidden", repeatMode !== "one");
+}
+
+function cycleRepeatMode() {
+  repeatMode = repeatMode === "off" ? "all" : (repeatMode === "all" ? "one" : "off");
+  try { localStorage.setItem("echo_repeat_mode", repeatMode); } catch (e) {}
+  renderRepeatButton();
+  showToast(repeatMode === "off" ? "Repeat Off" : (repeatMode === "all" ? "Repeat All" : "Repeat One"));
+}
+
+function renderCrossfadePill() {
+  const pill = document.getElementById("footerXFPill");
+  const lbl = document.getElementById("footerXFLabel");
+  if (!pill || !lbl) return;
+  lbl.textContent = xfEnabled ? `XF ${xfDurationSec}s` : "XF";
+  pill.classList.toggle("xf-on", xfEnabled && !normalCrossfading);
+  pill.classList.toggle("xf-active", normalCrossfading);
+}
+
+function setCrossfadeConfig(enabled, secs) {
+  xfEnabled = !!enabled;
+  if (typeof secs === "number" && isFinite(secs)) {
+    xfDurationSec = Math.max(1, Math.min(12, Math.round(secs)));
+  }
+  try {
+    localStorage.setItem("echo_xf_enabled", xfEnabled ? "1" : "0");
+    localStorage.setItem("echo_xf_sec", String(xfDurationSec));
+  } catch (e) {}
+  renderCrossfadePill();
+  if (activeFooterPopover === "xf") renderFooterPopoverContent("xf");
+}
+
+function toggleRemainingTimeMode() {
+  showRemainingTime = !showRemainingTime;
+  updateScrubberTimeLabels(activeDeck.currentTime || 0, activeDeck.duration || currentTrackObj?.duration || 0);
+}
+
+function updateScrubberTimeLabels(curSec, durSec) {
+  const c = isFinite(curSec) && curSec > 0 ? curSec : 0;
+  const d = isFinite(durSec) && durSec > 0 ? durSec : 0;
+  const curEl = document.getElementById("curTime");
+  const totEl = document.getElementById("totTime");
+  if (curEl) curEl.textContent = fmtDur(c);
+  if (totEl) {
+    totEl.textContent = showRemainingTime ? ("-" + fmtDur(Math.max(0, d - c))) : fmtDur(d);
+  }
+  const miniT = document.getElementById("miniTimeText");
+  if (miniT) miniT.textContent = `${fmtDur(c)} / ${fmtDur(d)}`;
+}
+
+function updateVolumeIcon() {
+  const svg = document.getElementById("footerVolSvg");
+  if (!svg) return;
+  const v = isMuted ? 0 : masterVolume;
+  if (v <= 0.01) {
+    svg.innerHTML = `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`;
+  } else if (v < 0.45) {
+    svg.innerHTML = `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>`;
+  } else {
+    svg.innerHTML = `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>`;
+  }
+}
+
+function toggleMute() {
+  isMuted = !isMuted;
+  const eff = isMuted ? 0 : masterVolume;
+  const slider = document.getElementById("volSlider");
+  if (slider) {
+    slider.value = String(eff);
+    setSliderFill(slider, eff * 100);
+  }
+  setDeckVolume(activeDeck, isMuted ? 0 : effectiveTrackVol(currentTrackObj, !!djSpeakingBreak));
+  setDeckVolume(djVoice, isMuted ? 0 : Math.min(webAudioReady ? 1.4 : 1.0, masterVolume * 1.05));
+  updateVolumeIcon();
+}
+
+function openCurrentTrackAlbum() {
+  if (!currentTrackObj) return;
+  const key = (currentTrackObj.albumKey || (currentTrackObj.album || "").toLowerCase()).trim();
+  if (!key) return;
+  openAlbumModal({
+    albumKey: key,
+    title: currentTrackObj.album || "Unknown Album",
+    artist: currentTrackObj.albumArtist || currentTrackObj.artist || "",
+    year: currentTrackObj.year,
+    artworkHash: currentTrackObj.artworkHash,
+    totalDuration: currentTrackObj.duration || 0,
+    userRating: 0
+  });
+}
+
+function openCurrentTrackArtist() {
+  if (!currentTrackObj) return;
+  const name = (currentTrackObj.artist || currentTrackObj.albumArtist || "").trim();
+  if (!name) return;
+  openArtistModal({
+    artistKey: name.toLowerCase(),
+    name,
+    albumCount: 1,
+    artworkHash: currentTrackObj.artworkHash
+  });
+}
+
+async function addCurrentTrackToDJ() {
+  if (!currentTrackObj) return;
+  if (!CAN_MUTATE) { showToast("Sign in with a user account to modify the DJ queue"); return; }
+  const res = await fetch("/api/v2/dj/queue/add", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ trackId: currentTrackObj.id })
+  });
+  if (res.ok) {
+    showToast(`Added "${currentTrackObj.title}" to AI Radio DJ queue`);
+    refreshDJState();
+  }
+}
+
+function closeFooterPopover() {
+  activeFooterPopover = null;
+  document.getElementById("footerPopover")?.classList.add("hidden");
+  document.getElementById("footerQueuePill")?.classList.remove("out-on");
+}
+
+function toggleFooterPopover(kind, anchorBtn) {
+  if (activeFooterPopover === kind) {
+    closeFooterPopover();
+    return;
+  }
+  activeFooterPopover = kind;
+  const pop = document.getElementById("footerPopover");
+  if (!pop) return;
+  pop.classList.toggle("left-anchored", kind === "playlist");
+  pop.classList.remove("hidden");
+  document.getElementById("footerQueuePill")?.classList.toggle("out-on", kind === "queue");
+  renderFooterPopoverContent(kind);
+}
+
+async function renderFooterPopoverContent(kind) {
+  const pop = document.getElementById("footerPopover");
+  if (!pop) return;
+
+  if (kind === "xf") {
+    pop.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <div style="font-size:13px;font-weight:800;display:flex;align-items:center;gap:6px;color:${xfEnabled ? "#FFB347" : "var(--text)"};">
+          <span>⚡</span> Web Playback Crossfade
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
+          <input type="checkbox" ${xfEnabled ? "checked" : ""} onchange="setCrossfadeConfig(this.checked, xfDurationSec)" />
+          ${xfEnabled ? "ON" : "OFF"}
+        </label>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px;">
+        <span style="color:var(--text-2);">Fade Duration</span>
+        <span class="mono" style="font-weight:800;color:${xfEnabled ? "#FFB347" : "var(--text-3)"};">${xfDurationSec} sec</span>
+      </div>
+      <input type="range" class="mac-slider" min="1" max="12" step="1" value="${xfDurationSec}" style="width:100%;--pct:${((xfDurationSec-1)/11)*100}%;" ${xfEnabled ? "" : "disabled"} oninput="setCrossfadeConfig(true, parseInt(this.value,10))" />
+      <div class="xf-presets">
+        ${[2,4,6,8,12].map(s => `<button type="button" class="xf-preset-btn ${xfEnabled && xfDurationSec === s ? "active" : ""}" onclick="setCrossfadeConfig(true, ${s})">${s}s</button>`).join("")}
+      </div>
+      <div style="font-size:10.5px;color:var(--text-3);margin-top:9px;line-height:1.4;">
+        Smooth dual-deck blend between queued tracks during web playback.
+      </div>
+    `;
+    return;
+  }
+
+  if (kind === "queue") {
+    const isDJ = playbackMode === "dj" && djState?.slots?.length;
+    const count = isDJ ? djState.slots.length : playQueue.length;
+    let listHTML = "";
+    if (!count) {
+      listHTML = `<div class="mono" style="padding:18px;text-align:center;font-size:11.5px;">Queue is empty</div>`;
+    } else if (isDJ) {
+      listHTML = djState.slots.slice(0, 40).map((slot, i) => {
+        const cur = i === (djState.currentIndex || 0);
+        return `<div class="np-q-item ${cur ? "playing" : ""}" onclick="playDJSlot(${i}, false);closeFooterPopover()">
+          <img src="${artURL(slot.track.artworkHash)}" />
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:${cur ? 800 : 600};color:${cur ? "var(--mint)" : "var(--text)"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(slot.track.title)}</div>
+            <div style="font-size:10.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(slot.track.artist)}</div>
+          </div>
+          <span class="mono" style="font-size:10px;">${fmtDur(slot.track.duration)}</span>
+        </div>`;
+      }).join("");
+    } else {
+      listHTML = playQueue.slice(0, 60).map((t, i) => {
+        const cur = i === playIndex;
+        return `<div class="np-q-item ${cur ? "playing" : ""}" onclick="playAtIndex(${i})">
+          <img src="${artURL(t.artworkHash)}" />
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:${cur ? 800 : 600};color:${cur ? "var(--mint)" : "var(--text)"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</div>
+            <div style="font-size:10.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.artist)} · ${esc(t.album)}</div>
+          </div>
+          <button type="button" class="mac-subtle-ico" onclick="event.stopPropagation();removeFromNormalQueue(${i})" title="Remove">×</button>
+        </div>`;
+      }).join("");
+    }
+    pop.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:800;">${isDJ ? "AI DJ Rundown" : "Play Queue"}</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="mono" style="font-size:11px;">${count} tracks</span>
+          ${count && !isDJ ? `<button type="button" class="btn btn-dim btn-sm" style="padding:2px 7px;font-size:10px;" onclick="clearActiveQueue();renderFooterPopoverContent('queue')">Clear</button>` : ""}
+        </div>
+      </div>
+      <div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">${listHTML}</div>
+    `;
+    return;
+  }
+
+  if (kind === "output") {
+    let browserDevs = [];
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function" && typeof deckA.setSinkId === "function") {
+      try {
+        const all = await navigator.mediaDevices.enumerateDevices();
+        browserDevs = all.filter(d => d.kind === "audiooutput" && d.deviceId);
+      } catch (e) {}
+    }
+    const dlnaList = IS_ADMIN ? (remoteStatusCache?.dlna?.renderers || []) : [];
+    pop.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:800;color:var(--mint);">Audio Output</div>
+        ${IS_ADMIN ? `<button type="button" class="btn btn-dim btn-sm" style="padding:2px 8px;font-size:10.5px;" onclick="closeFooterPopover();openDLNACastModal(playbackMode==='dj'?'dj':'dj')">DLNA Cast</button>` : ""}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;">
+        <button type="button" class="np-q-item ${!selectedOutputSinkId ? "playing" : ""}" style="width:100%;border:1px solid ${!selectedOutputSinkId ? "rgba(20,241,149,0.5)" : "var(--border)"};background:var(--surface-2);cursor:pointer;text-align:left;" onclick="selectBrowserOutputDevice('')">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:12px;font-weight:700;color:${!selectedOutputSinkId ? "var(--mint)" : "var(--text)"};">System Default (Browser)</div>
+            <div style="font-size:10px;color:var(--text-3);">Follows OS audio output</div>
+          </div>
+          ${!selectedOutputSinkId ? '<span style="color:var(--mint);font-weight:900;">✓</span>' : ""}
+        </button>
+        ${browserDevs.filter(d => d.deviceId !== "default").map(d => {
+          const sel = selectedOutputSinkId === d.deviceId;
+          const safeId = esc(d.deviceId).replace(/'/g, "\\'");
+          return `<button type="button" class="np-q-item ${sel ? "playing" : ""}" style="width:100%;border:1px solid ${sel ? "rgba(20,241,149,0.5)" : "var(--border)"};background:var(--surface-2);cursor:pointer;text-align:left;" onclick="selectBrowserOutputDevice('${safeId}')">
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12px;font-weight:700;color:${sel ? "var(--mint)" : "var(--text)"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(d.label || "Audio Output")}</div>
+              <div style="font-size:10px;color:var(--text-3);">Browser Output Device</div>
+            </div>
+            ${sel ? '<span style="color:var(--mint);font-weight:900;">✓</span>' : ""}
+          </button>`;
+        }).join("")}
+        ${dlnaList.length ? `<div class="stat-k" style="margin-top:6px;">LAN DLNA SPEAKERS</div>` + dlnaList.map(r => {
+          const safeID = esc(r.id).replace(/'/g, "\\'");
+          return `<div class="np-q-item" style="border:1px solid var(--border);background:var(--surface-2);">
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.name)}</div>
+              <div style="font-size:10px;color:var(--text-3);">${r.activeChannel ? "Casting " + esc(r.activeChannel.toUpperCase()) : "DLNA Speaker"}</div>
+            </div>
+            <button type="button" class="btn btn-amber btn-sm" style="padding:2px 7px;font-size:10px;" onclick="castToDLNA('${safeID}','dj')">Cast</button>
+          </div>`;
+        }).join("") : ""}
+      </div>
+    `;
+    return;
+  }
+
+  if (kind === "playlist") {
+    if (!currentTrackObj) { closeFooterPopover(); return; }
+    if (!CAN_MUTATE) {
+      pop.innerHTML = `<div class="mono" style="font-size:11.5px;">Sign in with a user account to save tracks to playlists.</div>`;
+      return;
+    }
+    pop.innerHTML = `<div class="mono" style="font-size:11.5px;">Loading playlists…</div>`;
+    try {
+      const res = await fetch("/api/v2/web/playlists", { headers: HEADERS });
+      const data = await res.json();
+      const pls = data.playlists || [];
+      pop.innerHTML = `
+        <div style="font-size:13px;font-weight:800;margin-bottom:8px;">Add "${esc(currentTrackObj.title)}"</div>
+        <div style="display:flex;flex-direction:column;gap:5px;max-height:210px;overflow-y:auto;margin-bottom:9px;">
+          ${pls.map(p => `<button type="button" class="np-q-item" style="width:100%;border:1px solid var(--border);background:var(--surface-2);cursor:pointer;text-align:left;" onclick="addCurrentTrackToPlaylist('${esc(p.id).replace(/'/g, "\\'")}','')">
+            <div style="flex:1;min-width:0;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</div>
+            <span class="mono" style="font-size:10px;">${p.trackCount}</span>
+          </button>`).join("") || `<div class="mono" style="font-size:11px;">No playlists yet — create one below.</div>`}
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input id="quickNewPlName" class="search-input" placeholder="New playlist name…" style="font-size:12px;padding:6px 8px;" />
+          <button type="button" class="btn btn-mint btn-sm" onclick="addCurrentTrackToPlaylist('', document.getElementById('quickNewPlName').value.trim())">Create</button>
+        </div>
+      `;
+    } catch (e) {
+      pop.innerHTML = `<div class="mono" style="color:var(--coral);">Failed to load playlists</div>`;
+    }
+  }
+}
+
+async function addCurrentTrackToPlaylist(playlistId, playlistName) {
+  if (!currentTrackObj) return;
+  const res = await fetch("/api/v2/web/playlist-add", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ playlistId, playlistName, trackId: currentTrackObj.id })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok && d.ok) {
+    showToast(d.alreadyIn ? `Already in "${d.playlist?.name}"` : `Added to "${d.playlist?.name}"`);
+    closeFooterPopover();
+  } else {
+    showToast(d.error || "Could not update playlist");
+  }
+}
+
+async function selectBrowserOutputDevice(sinkId) {
+  selectedOutputSinkId = sinkId || "";
+  for (const el of [deckA, deckB, djVoice]) {
+    if (typeof el.setSinkId === "function") {
+      try { await el.setSinkId(selectedOutputSinkId); } catch (e) {}
+    }
+  }
+  showToast(selectedOutputSinkId ? "Switched browser audio output" : "Using System Default audio output");
+  closeFooterPopover();
+}
+
+function removeFromNormalQueue(idx) {
+  if (idx < 0 || idx >= playQueue.length) return;
+  playQueue.splice(idx, 1);
+  if (idx < playIndex) playIndex--;
+  else if (idx === playIndex) {
+    if (playIndex >= playQueue.length) playIndex = playQueue.length - 1;
+  }
+  updateQueueCount();
+  renderSidebarQueue();
+  if (activeFooterPopover === "queue") renderFooterPopoverContent("queue");
+}
+
+function toggleMiniPlayer(forceState) {
+  miniPlayerOpen = typeof forceState === "boolean" ? forceState : !miniPlayerOpen;
+  document.getElementById("miniPlayerDeck")?.classList.toggle("hidden", !miniPlayerOpen);
+  document.getElementById("footerMiniPill")?.classList.toggle("on", miniPlayerOpen);
+  if (miniPlayerOpen) startMiniSpectrumLoop();
+  else if (miniAnimFrame) { cancelAnimationFrame(miniAnimFrame); miniAnimFrame = null; }
+}
+
+function startMiniSpectrumLoop() {
+  if (miniAnimFrame) cancelAnimationFrame(miniAnimFrame);
+  const canvas = document.getElementById("miniSpecCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const bins = new Uint8Array(audioAnalyser ? audioAnalyser.frequencyBinCount : 16);
+  const draw = () => {
+    if (!miniPlayerOpen) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const playing = !activeDeck.paused && !!activeDeck.src && activeDeck.src !== SILENT_WAV_URI;
+    if (audioAnalyser && playing) {
+      audioAnalyser.getByteFrequencyData(bins);
+    } else {
+      bins.fill(0);
+    }
+    const barCount = 14;
+    const gap = 2;
+    const bw = (canvas.width - (barCount - 1) * gap) / barCount;
+    for (let i = 0; i < barCount; i++) {
+      const val = playing ? (audioAnalyser ? bins[Math.min(bins.length - 1, i + 1)] / 255 : (0.2 + Math.abs(Math.sin(Date.now() / 220 + i)) * 0.6)) : 0.06;
+      const h = Math.max(2, Math.round(val * (canvas.height - 2)));
+      ctx.fillStyle = val > 0.72 ? "#FFB347" : (val > 0.45 ? "#00E5FF" : "#14F195");
+      ctx.fillRect(i * (bw + gap), canvas.height - h, bw, h);
+    }
+    miniAnimFrame = requestAnimationFrame(draw);
+  };
+  miniAnimFrame = requestAnimationFrame(draw);
+}
+
+// Close floating footer popovers on outside click
+document.addEventListener("pointerdown", (ev) => {
+  if (!activeFooterPopover) return;
+  const pop = document.getElementById("footerPopover");
+  if (pop && pop.contains(ev.target)) return;
+  if (ev.target.closest && ev.target.closest("#footerXFPill, #footerQueuePill, #footerOutputPill, #npAddPlBtn")) return;
+  closeFooterPopover();
+});
+
+function triggerNormalCrossfadeToNext() {
+  if (normalCrossfading || playbackMode !== "normal" || !playQueue.length) return;
+  let nextIdx = -1;
+  if (repeatMode === "one") nextIdx = playIndex;
+  else if (isShuffled) nextIdx = Math.floor(Math.random() * playQueue.length);
+  else if (playIndex + 1 < playQueue.length) nextIdx = playIndex + 1;
+  else if (repeatMode === "all") nextIdx = 0;
+  if (nextIdx < 0 || nextIdx >= playQueue.length) return;
+
+  const nextTr = playQueue[nextIdx];
+  const fadeMs = Math.max(1000, xfDurationSec * 1000);
+  normalCrossfading = true;
+  renderCrossfadePill();
+
+  const outgoing = activeDeck;
+  const incoming = standbyDeck;
+  incoming.dataset.trackId = nextTr.id;
+  incoming.dataset.transcoded = "0";
+  setDeckVolume(incoming, 0.001);
+  incoming.src = streamURL(nextTr.id, false);
+
+  activeDeck = incoming;
+  standbyDeck = outgoing;
+  playIndex = nextIdx;
+  trackPlayReportedId = null;
+
+  incoming.play().then(() => {
+    updateNowPlayingDisplay(nextTr);
+    rampAudioVolume(incoming, effectiveTrackVol(nextTr, false), fadeMs);
+    rampAudioVolume(outgoing, 0, fadeMs);
+    clearTimeout(normalCrossfadeTimer);
+    normalCrossfadeTimer = setTimeout(() => {
+      outgoing.pause();
+      outgoing.removeAttribute("src");
+      normalCrossfading = false;
+      renderCrossfadePill();
+    }, fadeMs + 120);
+  }).catch(() => {
+    normalCrossfading = false;
+    renderCrossfadePill();
+    playAtIndex(nextIdx);
+  });
+}
+
 function updateNowPlayingDisplay(tr) {
   currentTrackObj = tr;
   const art = artURL(tr.artworkHash);
   document.getElementById("npArt").src = art;
   document.getElementById("npTitle").textContent = tr.title;
-  document.getElementById("npArtist").textContent = `${tr.artist} · ${tr.album}`;
+  document.getElementById("npArtist").textContent = tr.artist || "Unknown Artist";
+
+  const albLink = document.getElementById("npAlbumLink");
+  const albSep = document.getElementById("npAlbumSep");
+  if (tr.album) {
+    albLink.textContent = tr.album;
+    albLink.classList.remove("hidden");
+    albSep.classList.remove("hidden");
+  } else {
+    albLink.classList.add("hidden");
+    albSep.classList.add("hidden");
+  }
+
+  const pc = Number(tr.userPlayCount || 0);
+  document.getElementById("npPlayCountNum").textContent = String(pc);
+  document.getElementById("npPlayCount").classList.toggle("hidden", pc <= 0);
+  document.getElementById("npPlaySep").classList.toggle("hidden", pc <= 0);
+
+  const popHTML = renderPopularityBars(tr.onlinePopularity);
+  const popEl = document.getElementById("npPopMeter");
+  popEl.innerHTML = popHTML;
+  popEl.classList.toggle("hidden", !popHTML);
+  document.getElementById("npPopSep").classList.toggle("hidden", !popHTML);
+
+  const starsEl = document.getElementById("npStarsWrap");
+  starsEl.innerHTML = CAN_MUTATE ? renderStarsHTML(tr.userRating, "track", tr.id) : "";
+  starsEl.classList.toggle("hidden", !CAN_MUTATE);
+  document.getElementById("npStarSep").classList.toggle("hidden", !CAN_MUTATE);
+  document.getElementById("npQuickActions").classList.toggle("hidden", !CAN_MUTATE);
+
   const b = document.getElementById("npBadge");
   const q = [tr.format, tr.formatDetail].filter(Boolean).join(" ");
-  if (q) { b.textContent = q; b.classList.remove("hidden"); b.classList.toggle("hires", !!tr.isHiRes); } else b.classList.add("hidden");
+  if (q) {
+    b.textContent = q;
+    b.classList.remove("hidden", "hires", "lossless");
+    if (tr.isHiRes) b.classList.add("hires");
+    else if (/^(FLAC|ALAC|WAV|AIFF|DSF|DFF)/i.test(tr.format || "")) b.classList.add("lossless");
+  } else {
+    b.classList.add("hidden");
+  }
+
+  // Mini Deck LCD sync
+  const miniT = document.getElementById("miniTrackText");
+  if (miniT) miniT.textContent = `${tr.artist || ""} — ${tr.title || ""}`;
+  const miniF = document.getElementById("miniFmtText");
+  if (miniF) miniF.textContent = q || "";
+  updateScrubberTimeLabels(activeDeck.currentTime || 0, tr.duration || 0);
+  renderPlayPauseButton(!activeDeck.paused && !!activeDeck.src);
 
   // Sidebar update
   document.getElementById("sideArt").src = art;
   document.getElementById("sideTitle").textContent = tr.title;
   document.getElementById("sideArtist").textContent = tr.artist;
-  document.getElementById("sideStarsWrap").innerHTML = renderStarsHTML(tr.userRating, "track", tr.id);
+  document.getElementById("sideStarsWrap").innerHTML = CAN_MUTATE ? renderStarsHTML(tr.userRating, "track", tr.id) : "";
   document.getElementById("sideAlbumLine").textContent = tr.album || "";
   const sb = document.getElementById("sideFormatBadge");
   if (q) { sb.textContent = q; sb.classList.remove("hidden"); sb.classList.toggle("hires", !!tr.isHiRes); } else sb.classList.add("hidden");
@@ -2475,12 +3437,20 @@ function updateQueueCount() {
 function playAtIndex(idx) {
   if (idx < 0 || idx >= playQueue.length) return;
   primeAudioDecks();
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   userPaused = false;
   playbackMode = "normal";
   djActive = false;
   clearTimeout(djCrossfadeEndTimer);
   djCrossfadeEndTimer = null;
+  clearTimeout(normalCrossfadeTimer);
+  normalCrossfading = false;
+  renderCrossfadePill();
   djTransitionLock = false;
+  trackPlayReportedId = null;
   cancelVolumeRamp(deckA);
   cancelVolumeRamp(deckB);
   updateDJNavIndicator();
@@ -2496,41 +3466,60 @@ function playAtIndex(idx) {
   activeDeck.src = streamURL(tr.id, false);
   activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, tr, err));
   updateNowPlayingDisplay(tr);
+  savePersistentState(true);
 }
 function togglePlay() {
   primeAudioDecks();
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   if (playbackMode === "dj" && djState?.slots?.length) {
     if (djSpeakingBreak && djVoice.src) {
       if (djVoice.paused) {
         userPaused = false;
+        djActive = true;
+        renderDJHeader();
         djVoice.play().catch(() => {});
         if (activeDeck.src && !djPendingTrackAfterIntro) activeDeck.play().catch(() => {});
       } else {
         userPaused = true;
+        djWaitingForBreak = null;
         djVoice.pause();
         if (!activeDeck.paused) activeDeck.pause();
+        renderDJHeader();
       }
       syncPlayingRows();
+      savePersistentState(true);
       return;
     }
     if (!activeDeck.src) { playDJSlot(djState.currentIndex || 0, true); return; }
     if (activeDeck.paused) {
       userPaused = false;
-      activeDeck.play().catch(() => {});
+      djActive = true;
+      renderDJHeader();
+      activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, currentTrackObj, err));
     } else {
       userPaused = true;
+      djWaitingForBreak = null;
       activeDeck.pause();
+      renderDJHeader();
     }
+    syncPlayingRows();
+    savePersistentState(true);
     return;
   }
   if (!activeDeck.src && playQueue.length) { playAtIndex(0); return; }
+  if (!activeDeck.src) return;
   if (activeDeck.paused) {
     userPaused = false;
-    activeDeck.play().catch(() => {});
+    activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, currentTrackObj, err));
   } else {
     userPaused = true;
     activeDeck.pause();
   }
+  syncPlayingRows();
+  savePersistentState(true);
 }
 function nextTrack() {
   if (playbackMode === "dj" && djState?.slots?.length) {
@@ -2542,6 +3531,7 @@ function nextTrack() {
   if (!playQueue.length) return;
   if (isShuffled) playAtIndex(Math.floor(Math.random() * playQueue.length));
   else if (playIndex + 1 < playQueue.length) playAtIndex(playIndex + 1);
+  else if (repeatMode === "all") playAtIndex(0);
 }
 function prevTrack() {
   if (activeDeck.currentTime > 3) { activeDeck.currentTime = 0; return; }
@@ -2558,7 +3548,9 @@ function toggleShuffle() {
 }
 function seekToPct(val) {
   if (isFinite(activeDeck.duration) && activeDeck.duration > 0) {
+    pendingRestoreSeekSec = null;
     activeDeck.currentTime = (val / 100) * activeDeck.duration;
+    savePersistentState(true);
   }
 }
 // On-the-fly loudness normalization multiplier (targets -14 dBFS using analyzed normGainDB)
@@ -2578,8 +3570,11 @@ function effectiveTrackVol(tr, ducked = false) {
 }
 function setVolume(v) {
   masterVolume = parseFloat(v);
-  setDeckVolume(activeDeck, effectiveTrackVol(currentTrackObj, !!djSpeakingBreak));
-  setDeckVolume(djVoice, Math.min(webAudioReady ? 1.4 : 1.0, masterVolume * 1.05));
+  isMuted = masterVolume <= 0.001;
+  setSliderFill(document.getElementById("volSlider"), masterVolume * 100);
+  updateVolumeIcon();
+  setDeckVolume(activeDeck, isMuted ? 0 : effectiveTrackVol(currentTrackObj, !!djSpeakingBreak));
+  setDeckVolume(djVoice, isMuted ? 0 : Math.min(webAudioReady ? 1.4 : 1.0, masterVolume * 1.05));
 }
 
 // Smooth Volume Ramp Helper using interval timer (works reliably even in background tabs & cancels prior ramps!)
@@ -2602,12 +3597,13 @@ function rampAudioVolume(el, targetVol, durationMs) {
 }
 
 function handleDeckPlayRejection(deck, tr, err) {
-  if (!err || err.name === "AbortError") return;
+  if (!err || err.name === "AbortError" || userPaused) return;
   if (err.name === "NotAllowedError") {
     // Browser autoplay gate: show resume banner so one tap resumes cleanly
     pendingRestoreResume = { timeSec: deck.currentTime || 0, wasPlaying: true, title: tr?.title || "playback" };
     document.getElementById("resumeBannerText").innerHTML = `${ico("play")} Click to resume "${esc(tr?.title || "playback")}"`;
     document.getElementById("resumeBanner").classList.remove("hidden");
+    savePersistentState(true);
     return;
   }
   handleDeckDecodeError(deck, tr);
@@ -2627,6 +3623,7 @@ function handleDeckDecodeError(deck, tr) {
   if (consecutiveTrackErrors >= 5) {
     consecutiveTrackErrors = 0;
     userPaused = true;
+    savePersistentState(true);
     showToast("Stopped after 5 consecutive unplayable tracks");
     return;
   }
@@ -2648,7 +3645,7 @@ function schedulePlingResume(el, isVoice = false) {
   }
   // Retry at 350ms, 1000ms, and 2200ms so playback resumes cleanly even after long notification chimes!
   el._plingTimers = [350, 1000, 2200].map(delayMs => setTimeout(() => {
-    if (userPaused || pendingRestoreResume || djTransitionLock) return;
+    if (userPaused || pendingRestoreResume || pendingRestoreAutoPlay || isRestoringState || djTransitionLock) return;
     if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
     if (isVoice) {
       if (djSpeakingBreak && el.paused && !el.ended && el.src) {
@@ -2671,27 +3668,26 @@ function schedulePlingResume(el, isVoice = false) {
 
 function attachDeckListeners(deck) {
   deck.addEventListener("play", () => {
-    if (deck !== activeDeck) return;
+    if (deck !== activeDeck || deck.src === SILENT_WAV_URI) return;
     if (deck._plingTimers) { deck._plingTimers.forEach(t => clearTimeout(t)); deck._plingTimers = null; }
     consecutiveTrackErrors = 0;
     lastPlaybackProgressTs = Date.now();
     lastPlaybackProgressSec = deck.currentTime || 0;
-    document.getElementById("playPauseBtn").innerHTML = ico("pause") + " Pause";
-    document.getElementById("resumeBanner").classList.add("hidden");
-    pendingRestoreResume = null;
+    renderPlayPauseButton(true);
+    clearPendingRestoreResume();
     updateMediaSessionMetadata(currentTrackObj);
     syncPlayingRows();
     savePersistentState(true);
   });
   deck.addEventListener("pause", () => {
-    if (deck !== activeDeck) return;
+    if (deck !== activeDeck || deck.src === SILENT_WAV_URI) return;
     if (!djSpeakingBreak || djVoice.paused) {
-      document.getElementById("playPauseBtn").innerHTML = ico("play") + " Play";
+      renderPlayPauseButton(false);
     }
     syncPlayingRows();
     savePersistentState(true);
     // Recover automatically from involuntary OS/browser/notification pauses!
-    if (!userPaused && !deck.ended && !djTransitionLock && !djPendingTrackAfterIntro && !pendingRestoreResume && deck.src && deck.src !== SILENT_WAV_URI) {
+    if (!userPaused && !deck.ended && !djTransitionLock && !djPendingTrackAfterIntro && !pendingRestoreResume && !pendingRestoreAutoPlay && !isRestoringState && deck.src && deck.src !== SILENT_WAV_URI) {
       const wantPlaying = (playbackMode === "dj" && djActive) || (playbackMode === "normal" && playIndex >= 0);
       if (wantPlaying) {
         schedulePlingResume(deck, false);
@@ -2708,8 +3704,15 @@ function attachDeckListeners(deck) {
     if (playbackMode === "dj" && djActive) {
       djTransitionLock = false;
       triggerDJTransitionToNext();
-    } else {
+    } else if (repeatMode === "one" && playIndex >= 0 && playIndex < playQueue.length) {
+      playAtIndex(playIndex);
+    } else if (playQueue.length && (isShuffled || playIndex + 1 < playQueue.length || repeatMode === "all")) {
       nextTrack();
+    } else {
+      userPaused = true;
+      renderPlayPauseButton(false);
+      syncPlayingRows();
+      savePersistentState(true);
     }
   });
   deck.addEventListener("timeupdate", () => {
@@ -2718,13 +3721,35 @@ function attachDeckListeners(deck) {
       lastPlaybackProgressTs = Date.now();
       lastPlaybackProgressSec = deck.currentTime || 0;
     }
-    document.getElementById("curTime").textContent = fmtDur(deck.currentTime);
-    const remSec = isFinite(deck.duration) && deck.duration > 0 ? Math.max(0, deck.duration - deck.currentTime) : 0;
-    document.getElementById("totTime").textContent = "-" + fmtDur(remSec);
+    const dur = isFinite(deck.duration) && deck.duration > 0 ? deck.duration : (currentTrackObj?.duration || 0);
+    updateScrubberTimeLabels(deck.currentTime, dur);
     if (isFinite(deck.duration) && deck.duration > 0) {
-      document.getElementById("scrubSlider").value = (deck.currentTime / deck.duration) * 100;
+      const pct = (deck.currentTime / deck.duration) * 100;
+      const scrub = document.getElementById("scrubSlider");
+      scrub.value = pct;
+      setSliderFill(scrub, pct);
+      if (CAN_MUTATE && currentTrackObj && trackPlayReportedId !== currentTrackObj.id && (deck.currentTime >= 15 || deck.currentTime >= deck.duration * 0.35)) {
+        trackPlayReportedId = currentTrackObj.id;
+        fetch("/api/v2/web/played", {
+          method: "POST",
+          headers: { ...HEADERS, "Content-Type": "application/json" },
+          body: JSON.stringify({ trackId: currentTrackObj.id })
+        }).then(r => r.json()).then(d => {
+          if (d && d.ok && currentTrackObj && currentTrackObj.id === trackPlayReportedId) {
+            currentTrackObj.userPlayCount = d.userPlayCount;
+            document.getElementById("npPlayCountNum").textContent = String(d.userPlayCount);
+            document.getElementById("npPlayCount").classList.remove("hidden");
+            document.getElementById("npPlaySep").classList.remove("hidden");
+          }
+        }).catch(() => {});
+      }
       if (playbackMode === "dj" && djActive && !djTransitionLock) {
         checkDJTransitionTriggers(deck.currentTime, deck.duration);
+      } else if (playbackMode === "normal" && xfEnabled && !normalCrossfading && !userPaused && deck.duration > xfDurationSec + 3) {
+        const rem = deck.duration - deck.currentTime;
+        if (rem <= xfDurationSec && (repeatMode !== "off" || isShuffled || playIndex + 1 < playQueue.length)) {
+          triggerNormalCrossfadeToNext();
+        }
       }
       savePersistentState(false);
     }
@@ -2748,7 +3773,14 @@ if ("mediaSession" in navigator) {
   try {
     // Deliberately do NOT register a "pause" handler that sets userPaused=true — browsers fire
     // mediaSession "pause" on notification/tab audio-focus interruptions!
-    navigator.mediaSession.setActionHandler("play", () => { userPaused = false; togglePlay(); });
+    navigator.mediaSession.setActionHandler("play", () => {
+      if (activeDeck.paused && (!djSpeakingBreak || djVoice.paused)) {
+        togglePlay();
+      } else {
+        userPaused = false;
+        savePersistentState(true);
+      }
+    });
     navigator.mediaSession.setActionHandler("previoustrack", () => prevTrack());
     navigator.mediaSession.setActionHandler("nexttrack", () => nextTrack());
   } catch (e) {}
@@ -2756,7 +3788,7 @@ if ("mediaSession" in navigator) {
 
 // Playback Watchdog: recovers cleanly from system plings / audio interruptions or stalled streams
 setInterval(() => {
-  if (userPaused || pendingRestoreResume || djTransitionLock) return;
+  if (userPaused || pendingRestoreResume || pendingRestoreAutoPlay || isRestoringState || djTransitionLock) return;
   if (audioCtx && audioCtx.state !== "running") {
     audioCtx.resume().catch(() => {});
   }
@@ -2798,17 +3830,21 @@ setInterval(() => {
 }, 2000);
 
 djVoice.addEventListener("play", () => {
+  if (djVoice.src === SILENT_WAV_URI) return;
   if (djVoice._plingTimers) { djVoice._plingTimers.forEach(t => clearTimeout(t)); djVoice._plingTimers = null; }
   if (djSpeakingBreak) {
-    document.getElementById("playPauseBtn").innerHTML = ico("pause") + " Pause";
+    renderPlayPauseButton(true);
     syncPlayingRows();
+    savePersistentState(true);
   }
 });
 djVoice.addEventListener("pause", () => {
+  if (djVoice.src === SILENT_WAV_URI) return;
   if (activeDeck.paused) {
-    document.getElementById("playPauseBtn").innerHTML = ico("play") + " Play";
+    renderPlayPauseButton(false);
     syncPlayingRows();
   }
+  savePersistentState(true);
   if (djSpeakingBreak && !userPaused && !djVoice.ended && djVoice.src) {
     schedulePlingResume(djVoice, true);
   }
@@ -3194,7 +4230,7 @@ function renderDJHeader() {
   renderDJProfiles();
   populateProfilePresetDropdown();
   document.getElementById("djKeyWarning").classList.toggle("hidden", !!djState.configured);
-  document.getElementById("djOnAirBadge").textContent = djActive ? (djSpeakingBreak ? "MIC LIVE" : "ON AIR") : "STANDBY";
+  document.getElementById("djOnAirBadge").textContent = djActive ? (userPaused ? "PAUSED" : (djSpeakingBreak ? "MIC LIVE" : "ON AIR")) : "STANDBY";
   document.getElementById("djPlayToggleBtn").innerHTML = djActive ? (ico("stop") + " Stop Broadcast") : (ico("play") + " Go On Air");
   updateDJNavIndicator();
 }
@@ -3202,8 +4238,9 @@ function renderDJHeader() {
 function updateDJNavIndicator() {
   const btn = document.getElementById("djNavBtn");
   const dot = document.getElementById("djNavDot");
-  btn.classList.toggle("dj-live", djActive);
-  dot.className = djActive ? "dot amber" : "dot dim";
+  const live = djActive && !userPaused;
+  btn.classList.toggle("dj-live", live);
+  dot.className = live ? "dot amber" : "dot dim";
 }
 
 function updateDJTeleprompterUI(brk) {
@@ -3565,8 +4602,14 @@ async function clearDJSession(confirmed = false) {
     return;
   }
 
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  userPaused = true;
   djActive = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   stopAllAudio();
+  savePersistentState(true);
   const res = await fetch("/api/v2/dj/queue/action", {
     method: "POST",
     headers: { ...HEADERS, "Content-Type": "application/json" },
@@ -3589,12 +4632,17 @@ function previewDJBreak(url, kind) {
 }
 
 function toggleDJBroadcast() {
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   if (djActive) {
     userPaused = true;
     djActive = false;
     stopAllAudio();
     renderDJHeader();
     syncPlayingRows();
+    savePersistentState(true);
     showToast("DJ Broadcast stopped");
     return;
   }
@@ -3624,6 +4672,10 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
     return;
   }
 
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   clearTimeout(djCrossfadeEndTimer);
   djCrossfadeEndTimer = null;
   clearTimeout(djBridgeMusicTimer);
@@ -3660,6 +4712,7 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
       djPendingTrackAfterIntro = () => playDJSlot(nextIdx, false);
     }
     fireDJVoiceBreak(brk, duckVol);
+    savePersistentState(true);
     return;
   }
 
@@ -3681,6 +4734,7 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
     setDeckVolume(activeDeck, targetDuckVol);
     activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, targetSlot.track, err));
     fireDJVoiceBreak(brk, targetDuckVol);
+    savePersistentState(true);
     return;
   }
 
@@ -3712,11 +4766,16 @@ async function playDJFromBreak(prevIdx, nextIdx, ownerIdx, kind) {
     };
   }
   fireDJVoiceBreak(brk, targetDuckVol);
+  savePersistentState(true);
 }
 
 async function playDJSlot(idx, playIntroIfReady) {
   if (!djState?.slots?.length || idx < 0 || idx >= djState.slots.length) return;
   primeAudioDecks();
+  restoreAbortedByUser = true;
+  isRestoringState = false;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
   userPaused = false;
   const myGen = ++djActionGen;
   clearTimeout(djCrossfadeEndTimer);
@@ -3766,6 +4825,7 @@ async function playDJSlot(idx, playIntroIfReady) {
       activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, slot.track, err));
     };
     fireDJVoiceBreak(introBreak, duckVol);
+    savePersistentState(true);
     return;
   }
 
@@ -3775,6 +4835,7 @@ async function playDJSlot(idx, playIntroIfReady) {
   if (introBreak) {
     fireDJVoiceBreak(introBreak, duckVol);
   }
+  savePersistentState(true);
 }
 
 function fireDJVoiceBreak(brk, duckVol) {
@@ -3793,6 +4854,7 @@ function fireDJVoiceBreak(brk, duckVol) {
   renderDJHeader();
   renderDJSlots();
   syncPlayingRows();
+  savePersistentState(true);
 }
 
 // Monitors remaining seconds in the current DJ song to fire Outros, In/Outro Bridges, and Smooth Crossfades!
@@ -3834,8 +4896,11 @@ function triggerDJTransitionToNext() {
   if (!djState?.slots?.length || djTransitionLock) return;
   const nextIdx = (djState.currentIndex || 0) + 1;
   if (nextIdx >= djState.slots.length) {
+    userPaused = true;
     djActive = false;
     renderDJHeader();
+    syncPlayingRows();
+    savePersistentState(true);
     showToast("Echo FM set complete!");
     return;
   }
@@ -4021,6 +5086,7 @@ async function refreshParty() {
     const navDot = document.getElementById("partyNavDot");
     navBtn.classList.toggle("party-live", partyLive);
     navDot.className = partyLive ? "dot magenta" : "dot dim";
+    document.getElementById("footerPartyPill")?.classList.toggle("hidden", !partyLive);
 
     document.getElementById("partyHeadline").textContent = partyLive
       ? `LIVE · ${env.status.playlistName} (${env.state?.upNextCount || 0} up next)`
@@ -4355,11 +5421,15 @@ async function loadSettingsForm() {
     }
     const rem = s.remote || {};
     document.getElementById("setCFEnabled").checked = !!rem.cloudflareEnabled;
-    document.getElementById("setCFMode").value = rem.cloudflareMode || "quick";
+    document.getElementById("setCFMode").value = rem.cloudflareMode || "token";
+    document.getElementById("setCFPublicDomain").value = rem.cloudflarePublicDomain || "";
     document.getElementById("setCFToken").value = "";
     document.getElementById("cfTokenMask").textContent = rem.hasCloudflareToken ? `(saved: ${rem.cloudflareTokenMask})` : "";
-    document.getElementById("setCFExposeDJ").checked = rem.cloudflareExposeDJ !== false;
-    document.getElementById("setCFExposeParty").checked = rem.cloudflareExposeParty !== false;
+    document.getElementById("setPublicPartyAccess").value = rem.publicPartyAccess || "public";
+    document.getElementById("setPlayerURLAccess").value = rem.playerURLAccess || "token";
+    document.getElementById("setRadioDJURLAccess").value = rem.radioDJURLAccess || "token";
+    document.getElementById("setAllowUserLogin").checked = rem.allowUserLogin !== false;
+    document.getElementById("setAllowPINLogin").checked = rem.allowPINLogin !== false;
     onCFModeChange();
 
     document.getElementById("setUPnPEnabled").checked = !!rem.upnpEnabled;
@@ -4374,27 +5444,210 @@ async function loadSettingsForm() {
     document.getElementById("setDLNAEnabled").checked = dl.enabled !== false;
     document.getElementById("setDLNAName").value = dl.friendlyName || "";
     refreshRemoteStatus();
+    loadUsersList();
   } catch (e) {}
 }
 
 function onCFModeChange() {
-  const mode = document.getElementById("setCFMode")?.value || "quick";
+  const mode = document.getElementById("setCFMode")?.value || "token";
   document.getElementById("cfTokenWrap")?.classList.toggle("hidden", mode !== "token");
+  document.getElementById("cfDomainWrap")?.classList.toggle("hidden", mode !== "token");
+}
+
+function renderUnifiedURLRow(label, accentColor, urlStr, rotateTarget = "") {
+  if (!urlStr) return "";
+  const safeU = esc(urlStr).replace(/'/g, "\\'");
+  const safeLbl = esc(label).replace(/'/g, "\\'");
+  return `<div class="url-row-box">
+    <div style="min-width:0;flex:1;">
+      <div class="stat-k" style="color:${accentColor};margin-bottom:2px;">${esc(label)}</div>
+      <a class="url-link-code" href="${esc(urlStr)}" target="_blank">${esc(urlStr)}</a>
+    </div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-dim btn-sm" style="padding:3px 7px;font-size:10.5px;" onclick="copyText('${safeU}')">Copy</button>
+      <a class="btn btn-dim btn-sm" style="padding:3px 7px;font-size:10.5px;text-decoration:none;" href="${esc(urlStr)}" target="_blank">Open</a>
+      <button type="button" class="btn btn-dim btn-sm" style="padding:3px 7px;font-size:10.5px;" onclick="openQRModal('${safeLbl}','${safeU}')">QR</button>
+      ${rotateTarget ? `<button type="button" class="btn btn-dim btn-sm" style="padding:3px 7px;font-size:10.5px;" onclick="rotateRemoteToken('${rotateTarget}')" title="Generate a brand-new secret link (invalidates previous link)">Rotate</button>` : ""}
+    </div>
+  </div>`;
+}
+
+function openQRModal(title, urlStr) {
+  const body = document.getElementById("modalBody");
+  const safeU = esc(urlStr).replace(/'/g, "\\'");
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <div>
+        <div class="card-title" style="margin-bottom:2px;color:var(--cyan);">SCAN QR · REMOTE ACCESS</div>
+        <h2 style="margin:0;">${esc(title)}</h2>
+      </div>
+      <button class="btn btn-dim btn-sm" onclick="closeModal()">Close</button>
+    </div>
+    <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px;">
+      <img src="/api/party/qr.png?url=${encodeURIComponent(urlStr)}" alt="QR Code" style="width:240px;height:240px;border-radius:10px;background:#fff;padding:8px;" />
+      <a href="${esc(urlStr)}" target="_blank" class="url-link-code" style="text-align:center;">${esc(urlStr)}</a>
+      <button class="btn btn-mint btn-sm" onclick="copyText('${safeU}')">Copy URL</button>
+    </div>
+  `;
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+async function openRadioShareModal() {
+  if (!IS_ADMIN) return;
+  await refreshRemoteStatus();
+  const urls = remoteStatusCache?.urls || {};
+  const set = (urls.public && Object.keys(urls.public).length) ? urls.public : (urls.lan || {});
+  const isPub = !!(urls.public && Object.keys(urls.public).length);
+  const playerURL = set.radioPlayer || "";
+  const streamURLStr = set.radioStream || "";
+  const m3uURL = set.radioM3U || "";
+  const body = document.getElementById("modalBody");
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+      <div>
+        <div class="card-title" style="margin-bottom:3px;color:var(--amber);">URL-ONLY RADIO DJ STREAMING PLAYER</div>
+        <h2 style="margin:0;">Share Live AI Radio DJ ${isPub ? "· Cloudflare HTTPS" : "· LAN"}</h2>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-dim btn-sm" onclick="closeModal();switchTab('settings')">Remote Settings</button>
+        <button class="btn btn-dim btn-sm" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+    ${playerURL ? `
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <img src="/api/party/qr.png?url=${encodeURIComponent(playerURL)}" alt="Radio QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:6px;flex-shrink:0;" />
+        <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:12.5px;color:var(--text-2);line-height:1.45;">
+            Anyone with this URL gets a clean, zero-login <strong>Live AI Radio DJ Streaming Player</strong> with synchronized artwork, teleprompter, lock-screen controls &amp; auto-reconnect — with no admin or library access.
+          </div>
+          ${renderUnifiedURLRow("Web Radio DJ Player (Browser / Phone / Car)", "var(--amber)", playerURL, "radio")}
+          ${renderUnifiedURLRow("Direct MP3 Stream (VLC / Sonos / WiiM / Radio Apps)", "var(--cyan)", streamURLStr)}
+          ${renderUnifiedURLRow("Playlist File (.M3U)", "var(--mint)", m3uURL)}
+        </div>
+      </div>
+    ` : `<div class="mono" style="color:var(--amber);">Radio DJ URL access is currently disabled in Settings → Remote Access.</div>`}
+  `;
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+async function rotateRemoteToken(target) {
+  if (!confirm(`Generate a new secret URL token for ${target}? The previous link will stop working immediately.`)) return;
+  const res = await fetch("/api/v2/remote/tokens/rotate", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ target })
+  });
+  if (res.ok) {
+    showToast(`Rotated ${target} secret URL token`);
+    await refreshRemoteStatus();
+  } else {
+    showToast("Failed to rotate token");
+  }
+}
+
+async function loadUsersList() {
+  if (!IS_ADMIN) return;
+  const wrap = document.getElementById("usersListWrap");
+  if (!wrap) return;
+  try {
+    const res = await fetch("/api/v2/users", { headers: HEADERS });
+    if (!res.ok) return;
+    const d = await res.json();
+    const users = d.users || [];
+    if (!users.length) {
+      wrap.innerHTML = `<div class="mono" style="font-size:11.5px;">No user accounts created yet. Add a user above to enable username/password remote logins.</div>`;
+      return;
+    }
+    wrap.innerHTML = users.map(u => {
+      const safeID = esc(u.id).replace(/'/g, "\\'");
+      const safeUser = esc(u.username).replace(/'/g, "\\'");
+      const safeLogin = esc(u.loginURL || (window.location.origin + "/u/" + encodeURIComponent(u.username))).replace(/'/g, "\\'");
+      const lastStr = u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : "Never";
+      return `<div class="track-row" style="grid-template-columns:1fr auto;padding:8px 10px;opacity:${u.enabled ? 1 : 0.55};">
+        <div class="track-main">
+          <div class="track-name" style="font-size:13px;">
+            ${esc(u.displayName || u.username)} <span class="mono" style="font-size:11px;color:var(--text-3);">@${esc(u.username)}</span>
+            <span class="badge ${u.role === "admin" ? "mint" : "dim"}" style="margin-left:4px;">${esc(u.role.toUpperCase())}</span>
+            ${u.enabled ? "" : '<span class="badge" style="color:var(--coral);margin-left:4px;">DISABLED</span>'}
+          </div>
+          <div class="track-artist" style="font-size:11px;">Last login: ${esc(lastStr)}${u.loginURL ? ` · <span style="color:var(--cyan);">${esc(u.loginURL)}</span>` : ""}</div>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-dim btn-sm" onclick="copyText('${safeLogin}')" title="Copy direct user login URL">Copy Login URL</button>
+          <button type="button" class="btn btn-dim btn-sm" onclick="resetUserPassword('${safeID}','${safeUser}')">Password</button>
+          <button type="button" class="btn btn-dim btn-sm" onclick="toggleUserEnabled('${safeID}', ${!u.enabled})">${u.enabled ? "Disable" : "Enable"}</button>
+          <button type="button" class="btn btn-dim btn-sm" style="color:var(--coral);" onclick="deleteUserAccount('${safeID}','${safeUser}')">Delete</button>
+        </div>
+      </div>`;
+    }).join("");
+  } catch (e) {}
+}
+
+async function createUserAccount() {
+  const username = document.getElementById("newUserName").value.trim();
+  const displayName = document.getElementById("newUserDisplay").value.trim();
+  const password = document.getElementById("newUserPass").value;
+  const role = document.getElementById("newUserRole").value;
+  if (!username || !password) { showToast("Enter username and password"); return; }
+  const res = await fetch("/api/v2/users", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ username, displayName, password, role })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok && d.ok) {
+    document.getElementById("newUserName").value = "";
+    document.getElementById("newUserDisplay").value = "";
+    document.getElementById("newUserPass").value = "";
+    showToast(`Created user "${username}"`);
+    loadUsersList();
+  } else {
+    showToast(d.error || "Failed to create user");
+  }
+}
+
+async function toggleUserEnabled(id, enabled) {
+  const res = await fetch("/api/v2/users/update", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ id, enabled })
+  });
+  if (res.ok) { showToast(enabled ? "User enabled" : "User disabled (sessions revoked)"); loadUsersList(); }
+}
+
+async function resetUserPassword(id, username) {
+  const pw = prompt(`Enter a new password for "${username}" (min 4 characters):`);
+  if (!pw) return;
+  const res = await fetch("/api/v2/users/update", {
+    method: "POST",
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ id, password: pw })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok && d.ok) showToast(`Password updated for "${username}"`);
+  else showToast(d.error || "Failed to update password");
+}
+
+async function deleteUserAccount(id, username) {
+  if (!confirm(`Delete user "${username}"?`)) return;
+  const res = await fetch(`/api/v2/users?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: HEADERS });
+  if (res.ok) { showToast(`Deleted user "${username}"`); loadUsersList(); }
 }
 
 let remoteStatusCache = null;
 async function refreshRemoteStatus() {
+  if (!IS_ADMIN) return;
   try {
     const res = await fetch("/api/v2/remote/status", { headers: HEADERS });
     if (!res.ok) return;
     const d = await res.json();
     remoteStatusCache = d;
 
-    // Cloudflare Tunnel status
+    // Cloudflare Single-Domain Tunnel status
     const cf = d.tunnel || {};
     const cfB = document.getElementById("cfStatusBadge");
     if (cfB) {
-      if (cf.running && (cf.publicDJURL || cf.publicPartyURL || cf.mode === "token")) {
+      if (cf.running && (cf.publicBaseURL || cf.mode === "token")) {
         cfB.textContent = "LIVE HTTPS";
         cfB.className = "badge mint";
       } else if (cf.running) {
@@ -4408,14 +5661,37 @@ async function refreshRemoteStatus() {
         cfB.className = "badge dim";
       }
     }
-    const cfURLs = document.getElementById("cfLiveURLs");
-    if (cfURLs) {
-      const lines = [];
-      if (cf.publicDJURL) lines.push(`<div>DJ Radio HTTPS: <a href="${esc(cf.publicDJURL)}" target="_blank" style="color:var(--cyan);font-weight:700;">${esc(cf.publicDJURL)}</a> <button class="btn btn-dim btn-sm" style="padding:1px 6px;font-size:10px;" onclick="copyText('${esc(cf.publicDJURL)}')">Copy</button></div>`);
-      if (cf.publicPartyURL) lines.push(`<div>Party Mode HTTPS: <a href="${esc(cf.publicPartyURL)}" target="_blank" style="color:var(--magenta);font-weight:700;">${esc(cf.publicPartyURL)}</a> <button class="btn btn-dim btn-sm" style="padding:1px 6px;font-size:10px;" onclick="copyText('${esc(cf.publicPartyURL)}')">Copy</button></div>`);
-      if (cf.lastError) lines.push(`<div style="color:var(--coral);">${esc(cf.lastError)}</div>`);
-      if (!lines.length && cf.running && cf.mode === "token") lines.push(`<div style="color:var(--mint);">Named Cloudflare Tunnel active — routed to your configured Cloudflare domain.</div>`);
-      cfURLs.innerHTML = lines.join("");
+    const cfLine = document.getElementById("cfLiveStatusLine");
+    if (cfLine) {
+      const parts = [];
+      if (cf.publicBaseURL) {
+        parts.push(`<span style="color:var(--mint);">Active Domain:</span> <strong style="color:var(--cyan);">${esc(cf.publicBaseURL)}</strong>`);
+      } else if (cf.running && cf.mode === "token") {
+        parts.push(`<span style="color:var(--amber);">Tunnel connected — enter your Single Public Domain above to generate copyable links.</span>`);
+      }
+      if (cf.lastError) parts.push(`<div style="color:var(--coral);margin-top:3px;">${esc(cf.lastError)}</div>`);
+      cfLine.innerHTML = parts.join(" ");
+    }
+
+    // Unified Single-Domain URLs Panel
+    const uWrap = document.getElementById("cfUnifiedURLs");
+    if (uWrap) {
+      const urls = d.urls || {};
+      const hasPub = !!(urls.public && Object.keys(urls.public).length);
+      const set = hasPub ? urls.public : (urls.lan || {});
+      const rem = d.remoteConfig || {};
+      const rows = [];
+      if (!hasPub) {
+        rows.push(`<div class="mono" style="font-size:11px;color:var(--amber);">Showing LAN preview URLs — enable Cloudflare Tunnel (or set your Public Domain) to switch all URLs to your single HTTPS domain.</div>`);
+      }
+      if (set.login) rows.push(renderUnifiedURLRow("User-Based Login URL (Full App / Admin)", "var(--mint)", set.login));
+      if (set.player) rows.push(renderUnifiedURLRow(`Player via URL (${rem.playerURLAccess === "token" ? "URL-Only Secret Link" : rem.playerURLAccess})`, "var(--cyan)", set.player, rem.playerURLAccess === "token" ? "player" : ""));
+      if (set.radioPlayer) {
+        rows.push(renderUnifiedURLRow(`Radio DJ Streaming Player (${rem.radioDJURLAccess === "token" ? "URL-Only Secret Link" : rem.radioDJURLAccess})`, "var(--amber)", set.radioPlayer, rem.radioDJURLAccess === "token" ? "radio" : ""));
+        rows.push(renderUnifiedURLRow("Radio DJ Direct MP3 Stream (VLC · Sonos · Car)", "var(--amber)", set.radioStream));
+      }
+      if (set.party) rows.push(renderUnifiedURLRow(`Public Party Mode (${rem.publicPartyAccess === "token" ? "URL-Only Secret Link" : rem.publicPartyAccess})`, "var(--magenta)", set.party, rem.publicPartyAccess === "token" ? "party" : ""));
+      uWrap.innerHTML = rows.join("");
     }
 
     // UPnP / NAT-PMP status
@@ -4607,8 +5883,12 @@ async function saveServerSettings() {
     remote: {
       cloudflareEnabled: document.getElementById("setCFEnabled").checked,
       cloudflareMode: document.getElementById("setCFMode").value,
-      cloudflareExposeDJ: document.getElementById("setCFExposeDJ").checked,
-      cloudflareExposeParty: document.getElementById("setCFExposeParty").checked,
+      cloudflarePublicDomain: document.getElementById("setCFPublicDomain").value.trim(),
+      publicPartyAccess: document.getElementById("setPublicPartyAccess").value,
+      playerURLAccess: document.getElementById("setPlayerURLAccess").value,
+      radioDJURLAccess: document.getElementById("setRadioDJURLAccess").value,
+      allowUserLogin: document.getElementById("setAllowUserLogin").checked,
+      allowPINLogin: document.getElementById("setAllowPINLogin").checked,
       upnpEnabled: document.getElementById("setUPnPEnabled").checked,
       upnpExposeParty: document.getElementById("setUPnPParty").checked,
       upnpExposeDJ: document.getElementById("setUPnPDJ").checked,
@@ -4652,129 +5932,173 @@ async function triggerServerScan() {
 function resumeRestoredPlayback() {
   if (!pendingRestoreResume) return;
   const targetTime = pendingRestoreResume.timeSec || 0;
-  document.getElementById("resumeBanner").classList.add("hidden");
-  pendingRestoreResume = null;
+  clearPendingRestoreResume();
+  pendingRestoreSeekSec = null;
+  userPaused = false;
+  if (playbackMode === "dj" && djState?.slots?.length) {
+    djActive = true;
+    renderDJHeader();
+  }
   if (targetTime > 0 && isFinite(activeDeck.duration) && targetTime < activeDeck.duration) {
     try { activeDeck.currentTime = targetTime; } catch (e) {}
   }
-  activeDeck.play().catch(() => {});
+  activeDeck.play().catch(err => handleDeckPlayRejection(activeDeck, currentTrackObj, err));
+  savePersistentState(true);
 }
 
 async function restorePersistentState() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(PERSIST_KEY) || "null"); } catch (e) {}
   if (!saved || saved.v !== 1) {
+    userPaused = true;
     loadLibrary(false);
     return;
   }
 
-  // Restore volume & shuffle
-  if (typeof saved.masterVolume === "number") {
-    masterVolume = saved.masterVolume;
-    setDeckVolume(activeDeck, masterVolume);
-    setDeckVolume(djVoice, Math.min(webAudioReady ? 1.4 : 1.0, masterVolume * 1.05));
-    document.getElementById("volSlider").value = masterVolume;
-  }
-  if (saved.isShuffled) {
-    isShuffled = true;
-    document.getElementById("shuffleBtn").classList.add("active");
-  }
+  isRestoringState = true;
+  restoreAbortedByUser = false;
+  try {
+    // Only auto-resume on reload if playback was actively playing and NOT manually paused/stopped.
+    const shouldAutoResume = saved.userPaused === true ? false : !!saved.wasPlaying;
+    userPaused = !shouldAutoResume;
 
-  // Restore library view, sort, search & filters
-  if (saved.libSubView) {
-    libSubView = saved.libSubView;
-    document.querySelectorAll("#libViewChips .chip").forEach(b => b.classList.toggle("active", b.dataset.view === libSubView));
-    document.getElementById("libSortChips").classList.toggle("hidden", libSubView === "playlists" || libSubView === "artists");
-  }
-  if (saved.libSort) {
-    libSort = saved.libSort;
-    document.querySelectorAll("#libSortChips .chip").forEach(b => b.classList.toggle("active", b.dataset.sort === libSort));
-  }
-  if (saved.libSearch) document.getElementById("libSearch").value = saved.libSearch;
-  advOpen = !!saved.advOpen;
-  advMinRating = saved.advMinRating || 0;
-  advAvoidMaxRating = saved.advAvoidMaxRating || 0;
-  advEra = saved.advEra || "";
-  advGenre = saved.advGenre || "";
-  advTag = saved.advTag || "";
-  advBPMMin = saved.advBPMMin || "";
-  advBPMMax = saved.advBPMMax || "";
-  document.getElementById("advSearchPanel").classList.toggle("hidden", !advOpen);
-  document.getElementById("fltMinRating").value = formatRatingSelectVal(advMinRating, advAvoidMaxRating);
-  ensureSelectOption("fltEra", advEra);
-  document.getElementById("fltEra").value = advEra;
-  document.getElementById("fltBPMMin").value = advBPMMin;
-  document.getElementById("fltBPMMax").value = advBPMMax;
-  document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen || hasActiveAdvFilters());
-  if (advOpen || hasActiveAdvFilters()) await loadWebFacets();
-
-  if (saved.currentTab && saved.currentTab !== "library") {
-    switchTab(saved.currentTab);
-  }
-  loadLibrary(false);
-
-  // Restore queue & exact track playback position!
-  if (Array.isArray(saved.playQueue) && saved.playQueue.length) {
-    playQueue = saved.playQueue;
-    playIndex = typeof saved.playIndex === "number" ? saved.playIndex : 0;
-  }
-  if (saved.playbackMode === "dj") {
-    playbackMode = "dj";
-    djActive = !!saved.djActive;
-    await refreshDJState();
-    // If server had no slots yet (e.g. brand-new DB) but user had a saved DJ profile, restore that profile automatically!
-    if ((!djState?.slots || !djState.slots.length) && saved.djProfileId) {
-      await fetch("/api/v2/dj/session/create", {
-        method: "POST",
-        headers: { ...HEADERS, "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "profile", value: saved.djProfileId, count: 16 })
-      }).then(r => r.ok ? r.json() : null).then(d => { if (d) djState = d; }).catch(() => {});
-      renderDJHeader();
-      renderDJSlots();
-    } else if (djState?.slots?.length && typeof saved.djCurrentIndex === "number" && saved.djCurrentIndex < djState.slots.length) {
-      djState.currentIndex = saved.djCurrentIndex;
+    // Restore volume & shuffle
+    if (typeof saved.masterVolume === "number") {
+      masterVolume = saved.masterVolume;
+      setDeckVolume(activeDeck, masterVolume);
+      setDeckVolume(djVoice, Math.min(webAudioReady ? 1.4 : 1.0, masterVolume * 1.05));
+      document.getElementById("volSlider").value = masterVolume;
     }
-  }
+    if (saved.isShuffled) {
+      isShuffled = true;
+      document.getElementById("shuffleBtn").classList.add("active");
+    }
 
-  let restoreTrack = saved.currentTrackObj || (playIndex >= 0 ? playQueue[playIndex] : null);
-  if (saved.playbackMode === "dj" && djState?.slots?.length) {
-    const slot = djState.slots[djState.currentIndex || 0];
-    if (slot?.track) restoreTrack = slot.track;
-  }
-  if (restoreTrack && restoreTrack.id) {
-    const resumeTime = Math.max(0, Number(saved.currentTime || 0));
-    updateNowPlayingDisplay(restoreTrack);
-    activeDeck.src = streamURL(restoreTrack.id);
-    setDeckVolume(activeDeck, effectiveTrackVol(restoreTrack, false));
+    // Restore library view, sort, search & filters
+    if (saved.libSubView) {
+      libSubView = saved.libSubView;
+      document.querySelectorAll("#libViewChips .chip").forEach(b => b.classList.toggle("active", b.dataset.view === libSubView));
+      document.getElementById("libSortChips").classList.toggle("hidden", libSubView === "playlists" || libSubView === "artists");
+    }
+    if (saved.libSort) {
+      libSort = saved.libSort;
+      document.querySelectorAll("#libSortChips .chip").forEach(b => b.classList.toggle("active", b.dataset.sort === libSort));
+    }
+    if (saved.libSearch) document.getElementById("libSearch").value = saved.libSearch;
+    advOpen = !!saved.advOpen;
+    advMinRating = saved.advMinRating || 0;
+    advAvoidMaxRating = saved.advAvoidMaxRating || 0;
+    advEra = saved.advEra || "";
+    advGenre = saved.advGenre || "";
+    advTag = saved.advTag || "";
+    advBPMMin = saved.advBPMMin || "";
+    advBPMMax = saved.advBPMMax || "";
+    document.getElementById("advSearchPanel").classList.toggle("hidden", !advOpen);
+    document.getElementById("fltMinRating").value = formatRatingSelectVal(advMinRating, advAvoidMaxRating);
+    ensureSelectOption("fltEra", advEra);
+    document.getElementById("fltEra").value = advEra;
+    document.getElementById("fltBPMMin").value = advBPMMin;
+    document.getElementById("fltBPMMax").value = advBPMMax;
+    document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen || hasActiveAdvFilters());
+    if (advOpen || hasActiveAdvFilters()) await loadWebFacets();
+    if (restoreAbortedByUser) return;
 
-    const shouldAutoResume = !!(saved.wasPlaying || (saved.playbackMode === "dj" && saved.djActive));
-    const seekAndMaybePlay = () => {
-      if (resumeTime > 0 && isFinite(activeDeck.duration) && resumeTime < activeDeck.duration - 1) {
-        try { activeDeck.currentTime = resumeTime; } catch (e) {}
+    if (saved.currentTab && saved.currentTab !== "library") {
+      switchTab(saved.currentTab);
+    }
+    loadLibrary(false);
+
+    // Restore queue & exact track playback position!
+    if (Array.isArray(saved.playQueue) && saved.playQueue.length) {
+      playQueue = saved.playQueue;
+      playIndex = typeof saved.playIndex === "number" ? saved.playIndex : 0;
+    }
+    if (saved.playbackMode === "dj") {
+      playbackMode = "dj";
+      djActive = shouldAutoResume && !!saved.djActive;
+      await refreshDJState();
+      if (restoreAbortedByUser) return;
+      // If server had no slots yet (e.g. brand-new DB) but user had a saved DJ profile, restore that profile automatically!
+      if ((!djState?.slots || !djState.slots.length) && saved.djProfileId) {
+        await fetch("/api/v2/dj/session/create", {
+          method: "POST",
+          headers: { ...HEADERS, "Content-Type": "application/json" },
+          body: JSON.stringify({ source: "profile", value: saved.djProfileId, count: 16 })
+        }).then(r => r.ok ? r.json() : null).then(d => { if (d) djState = d; }).catch(() => {});
+        if (restoreAbortedByUser) return;
+        renderDJHeader();
+        renderDJSlots();
+      } else if (djState?.slots?.length && typeof saved.djCurrentIndex === "number" && saved.djCurrentIndex < djState.slots.length) {
+        djState.currentIndex = saved.djCurrentIndex;
       }
-      const fullDur = isFinite(activeDeck.duration) && activeDeck.duration > 0 ? activeDeck.duration : (restoreTrack.duration || 0);
-      document.getElementById("curTime").textContent = fmtDur(resumeTime);
-      document.getElementById("totTime").textContent = "-" + fmtDur(Math.max(0, fullDur - resumeTime));
-      if (shouldAutoResume) {
-        const p = activeDeck.play();
-        if (p && typeof p.catch === "function") {
-          p.catch(() => {
-            pendingRestoreResume = { timeSec: resumeTime, wasPlaying: true, title: restoreTrack.title };
-            document.getElementById("resumeBannerText").innerHTML = `${ico("play")} Resume "${esc(restoreTrack.title)}" at ${fmtDur(resumeTime)}`;
-            document.getElementById("resumeBanner").classList.remove("hidden");
-            const autoUnlock = () => {
-              window.removeEventListener("pointerdown", autoUnlock);
-              window.removeEventListener("keydown", autoUnlock);
-              if (pendingRestoreResume) resumeRestoredPlayback();
-            };
-            window.addEventListener("pointerdown", autoUnlock, { once: true });
-            window.addEventListener("keydown", autoUnlock, { once: true });
-          });
+    }
+
+    let restoreTrack = saved.currentTrackObj || (playIndex >= 0 ? playQueue[playIndex] : null);
+    if (saved.playbackMode === "dj" && djState?.slots?.length) {
+      const slot = djState.slots[djState.currentIndex || 0];
+      if (slot?.track) restoreTrack = slot.track;
+    }
+    if (restoreTrack && restoreTrack.id) {
+      const resumeTime = Math.max(0, Number(saved.currentTime || 0));
+      pendingRestoreSeekSec = resumeTime;
+      pendingRestoreAutoPlay = shouldAutoResume;
+      updateNowPlayingDisplay(restoreTrack);
+      activeDeck.src = streamURL(restoreTrack.id);
+      setDeckVolume(activeDeck, effectiveTrackVol(restoreTrack, false));
+
+      const seekAndMaybePlay = () => {
+        if (restoreAbortedByUser) {
+          pendingRestoreAutoPlay = false;
+          pendingRestoreSeekSec = null;
+          return;
         }
+        if (pendingRestoreSeekSec !== null && resumeTime > 0 && isFinite(activeDeck.duration) && resumeTime < activeDeck.duration - 1) {
+          try { activeDeck.currentTime = resumeTime; } catch (e) {}
+        }
+        pendingRestoreSeekSec = null;
+        pendingRestoreAutoPlay = false;
+        const fullDur = isFinite(activeDeck.duration) && activeDeck.duration > 0 ? activeDeck.duration : (restoreTrack.duration || 0);
+        const shownTime = isFinite(activeDeck.currentTime) && activeDeck.currentTime > 0 ? activeDeck.currentTime : resumeTime;
+        document.getElementById("curTime").textContent = fmtDur(shownTime);
+        document.getElementById("totTime").textContent = "-" + fmtDur(Math.max(0, fullDur - shownTime));
+        if (shouldAutoResume && !userPaused) {
+          const p = activeDeck.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              if (userPaused || restoreAbortedByUser) return;
+              pendingRestoreResume = { timeSec: resumeTime, wasPlaying: true, title: restoreTrack.title };
+              document.getElementById("resumeBannerText").innerHTML = `${ico("play")} Resume "${esc(restoreTrack.title)}" at ${fmtDur(resumeTime)}`;
+              document.getElementById("resumeBanner").classList.remove("hidden");
+              savePersistentState(true);
+              const autoUnlock = (ev) => {
+                if (ev?.target?.closest && ev.target.closest("#playPauseBtn, #djPlayToggleBtn, .row-play-btn, #resumeBanner")) return;
+                window.removeEventListener("pointerdown", autoUnlock);
+                window.removeEventListener("keydown", autoUnlock);
+                if (pendingRestoreResume && !userPaused) resumeRestoredPlayback();
+              };
+              window.addEventListener("pointerdown", autoUnlock);
+              window.addEventListener("keydown", autoUnlock);
+            });
+          }
+        }
+      };
+      if (activeDeck.readyState >= 1) {
+        seekAndMaybePlay();
+      } else {
+        activeDeck.addEventListener("loadedmetadata", seekAndMaybePlay, { once: true });
       }
-    };
-    activeDeck.addEventListener("loadedmetadata", seekAndMaybePlay, { once: true });
+    } else {
+      userPaused = true;
+      djActive = false;
+      pendingRestoreAutoPlay = false;
+      pendingRestoreSeekSec = null;
+    }
+  } finally {
+    isRestoringState = false;
   }
+  renderDJHeader();
+  syncPlayingRows();
+  savePersistentState(true);
 }
 
 // --- Color & Style Themes ---
@@ -4817,15 +6141,24 @@ function renderThemeGallery() {
 }
 
 // Boot
+applySessionRoleUI();
 applyTheme(currentTheme, true);
+renderRepeatButton();
+renderCrossfadePill();
+renderPlayPauseButton(false);
+setSliderFill(document.getElementById("volSlider"), masterVolume * 100);
+updateVolumeIcon();
 restorePersistentState();
 loadWebFacets();
 refreshParty();
-refreshServerStatus();
+if (IS_ADMIN) {
+  refreshServerStatus();
+  refreshRemoteStatus();
+}
 ensureDJOptions().then(refreshDJState);
 setInterval(() => {
   refreshParty();
-  if (currentTab === "server") refreshServerStatus();
+  if (IS_ADMIN && currentTab === "server") refreshServerStatus();
   if (currentTab === "dj" || djActive) refreshDJState();
 }, 3000);
 </script>
