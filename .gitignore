@@ -12,3 +12,7 @@ xcuserdata/
 ._*
 *.swp
 *~
+
+# Python
+__pycache__/
+*.pyc
