@@ -441,6 +441,10 @@ final class EchoStore {
     private var echoServerPlaylistPushTask: Task<Void, Never>?
     private var pendingEchoServerPlaylistIDs: Set<UUID> = []
     private var deletedPlaylistTombstones: [String: Date] = [:]
+    private var echoServerTrackMetaPushTask: Task<Void, Never>?
+    private var pendingEchoServerTrackStatIDs: Set<String> = []
+    private var pendingEchoServerAlbumRatingKeys: Set<String> = []
+    private var deletedAlbumRatingTombstones: [String: Date] = [:]
     private var lastEchoServerSharedStateSyncAt: Date? = nil
     private var volumeObservers: [NSObjectProtocol] = []
     private var terminationObserver: NSObjectProtocol?
@@ -836,7 +840,19 @@ final class EchoStore {
         devices = database.loadDevices()
         podcasts = database.loadPodcasts()
         trackStats = database.loadAllTrackStats()
-        albumRatings = database.loadAllAlbumRatings()
+        let rawAlbumRatings = database.loadAllAlbumRatings()
+        var normalizedAlbumRatings: [String: AlbumUserRating] = [:]
+        normalizedAlbumRatings.reserveCapacity(rawAlbumRatings.count)
+        for (_, entry) in rawAlbumRatings {
+            let key = entry.albumKey.lowercased()
+            var copy = entry
+            copy.albumKey = key
+            if let existing = normalizedAlbumRatings[key], existing.updatedAt >= copy.updatedAt {
+                continue
+            }
+            normalizedAlbumRatings[key] = copy
+        }
+        albumRatings = normalizedAlbumRatings
         artistStats = database.loadAllArtistStats()
         albumEditorialByKey = database.loadAllAlbumEditorial()
         artistEditorialByKey = database.loadAllArtistEditorial()
@@ -954,6 +970,14 @@ final class EchoStore {
             dec.dateDecodingStrategy = .secondsSince1970
             if let decoded = try? dec.decode([String: Date].self, from: data) {
                 deletedPlaylistTombstones = decoded
+            }
+        }
+        if let rawAlbumTombstones = database.getSetting("deletedAlbumRatingTombstones"),
+           let data = rawAlbumTombstones.data(using: .utf8) {
+            let dec = JSONDecoder()
+            dec.dateDecodingStrategy = .secondsSince1970
+            if let decoded = try? dec.decode([String: Date].self, from: data) {
+                deletedAlbumRatingTombstones = decoded
             }
         }
 
@@ -1566,6 +1590,173 @@ final class EchoStore {
         }
     }
 
+    private func persistDeletedAlbumRatingTombstones() {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        if let data = try? enc.encode(deletedAlbumRatingTombstones),
+           let str = String(data: data, encoding: .utf8) {
+            database.setSetting("deletedAlbumRatingTombstones", value: str)
+        }
+    }
+
+    /// Maps Echo Server `trackKey` and `effectiveID` aliases to local macOS `Track.id` (and vice versa)
+    /// so ratings, play counts, and popularity sync bidirectionally even across different SMB mount paths
+    /// or when Echo Server has no `LegacyMacPrefix` configured.
+    private func buildTrackIDAliasMaps() -> (aliasToLocal: [String: String], localToWire: [String: String]) {
+        var aliasToLocal: [String: String] = [:]
+        var localToWire: [String: String] = [:]
+        aliasToLocal.reserveCapacity(tracks.count * 2)
+        localToWire.reserveCapacity(tracks.count)
+
+        let sourceByID = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        for track in tracks {
+            aliasToLocal[track.id] = track.id
+            if let rk = track.remoteTrackKey, !rk.isEmpty {
+                aliasToLocal[rk] = track.id
+            }
+            if let re = track.remoteEffectiveID, !re.isEmpty {
+                aliasToLocal[re] = track.id
+                localToWire[track.id] = re
+            } else if let src = sourceByID[track.sourceID],
+                      let libID = src.remoteLibraryID,
+                      !libID.isEmpty {
+                let trimmedRoot = src.path.hasSuffix("/") ? String(src.path.dropLast()) : src.path
+                let prefix = trimmedRoot.isEmpty ? "" : trimmedRoot + "/"
+                if !prefix.isEmpty && track.filePath.hasPrefix(prefix) {
+                    let rel = String(track.filePath.dropFirst(prefix.count))
+                    let computedKey = EchoServerTrackRecord.canonicalTrackKey(libraryID: libID, relativePath: rel)
+                    aliasToLocal[computedKey] = track.id
+                }
+            }
+        }
+        return (aliasToLocal, localToWire)
+    }
+
+    private func applyMergedRemoteTrackStats(_ remoteStats: [EchoServerSharedTrackStats], aliasToLocal: [String: String]? = nil) {
+        let aliasMap = aliasToLocal ?? buildTrackIDAliasMaps().aliasToLocal
+        let result = EchoServerTrackMetadataMerger.mergeTrackStats(
+            localStats: trackStats,
+            remoteStats: remoteStats,
+            aliasToLocalTrackID: aliasMap
+        )
+        guard result.didChange else { return }
+        trackStats = result.trackStats
+        database.saveTrackStatsBatch(result.savedStats)
+    }
+
+    private func applyMergedRemoteAlbumRatings(_ remoteRatings: [EchoServerSharedAlbumRating]) {
+        let result = EchoServerTrackMetadataMerger.mergeAlbumRatings(
+            localRatings: albumRatings,
+            remoteRatings: remoteRatings,
+            localTombstones: deletedAlbumRatingTombstones
+        )
+        if result.tombstonesChanged {
+            deletedAlbumRatingTombstones = result.remainingTombstones
+            persistDeletedAlbumRatingTombstones()
+        }
+        guard result.didChange else { return }
+        albumRatings = result.albumRatings
+        for entry in result.savedRatings {
+            database.saveAlbumRating(entry)
+        }
+        for deletedKey in result.deletedAlbumKeys {
+            database.deleteAlbumRating(albumKey: deletedKey)
+        }
+    }
+
+    private func applyMergedRemoteEditorial(albums remoteAlbums: [AlbumEditorialInfo]?, artists remoteArtists: [ArtistEditorialInfo]?) {
+        if let remoteAlbums, !remoteAlbums.isEmpty {
+            let albResult = EchoServerTrackMetadataMerger.mergeAlbumEditorial(local: albumEditorialByKey, remote: remoteAlbums)
+            if !albResult.saved.isEmpty {
+                albumEditorialByKey = albResult.merged
+                for item in albResult.saved {
+                    database.saveAlbumEditorial(item)
+                }
+            }
+        }
+        if let remoteArtists, !remoteArtists.isEmpty {
+            let artResult = EchoServerTrackMetadataMerger.mergeArtistEditorial(local: artistEditorialByKey, remote: remoteArtists)
+            if !artResult.saved.isEmpty {
+                artistEditorialByKey = artResult.merged
+                for item in artResult.saved {
+                    database.saveArtistEditorial(item)
+                }
+            }
+        }
+    }
+
+    private func scheduleEchoServerTrackMetadataSync(trackIDs: [String] = [], albumKeys: [String] = []) {
+        guard echoServerConfig.isConfigured && echoServerConfig.syncSharedState else { return }
+        for id in trackIDs where !id.isEmpty {
+            pendingEchoServerTrackStatIDs.insert(id)
+        }
+        for key in albumKeys where !key.isEmpty {
+            pendingEchoServerAlbumRatingKeys.insert(key.lowercased())
+        }
+        guard !pendingEchoServerTrackStatIDs.isEmpty || !pendingEchoServerAlbumRatingKeys.isEmpty else { return }
+
+        echoServerTrackMetaPushTask?.cancel()
+        echoServerTrackMetaPushTask = Task { @MainActor [weak self] in
+            // Short coalesce window so rapid star-clicks, plays, or popularity batches send one POST
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            guard self.echoServerConfig.isConfigured && self.echoServerConfig.syncSharedState else {
+                self.pendingEchoServerTrackStatIDs.removeAll()
+                self.pendingEchoServerAlbumRatingKeys.removeAll()
+                return
+            }
+
+            let trackIDsToSync = self.pendingEchoServerTrackStatIDs
+            let albumKeysToSync = self.pendingEchoServerAlbumRatingKeys
+            self.pendingEchoServerTrackStatIDs.removeAll()
+            self.pendingEchoServerAlbumRatingKeys.removeAll()
+
+            let (aliasToLocal, localToWire) = self.buildTrackIDAliasMaps()
+
+            var outgoingStats: [EchoServerSharedTrackStats] = []
+            outgoingStats.reserveCapacity(trackIDsToSync.count)
+            for id in trackIDsToSync {
+                if let stats = self.trackStats[id] {
+                    let wireID = localToWire[id] ?? id
+                    outgoingStats.append(EchoServerSharedTrackStats(from: stats, trackIDOverride: wireID))
+                }
+            }
+
+            var outgoingAlbums: [EchoServerSharedAlbumRating] = []
+            outgoingAlbums.reserveCapacity(albumKeysToSync.count)
+            for key in albumKeysToSync {
+                if let entry = self.albumRatings[key] {
+                    outgoingAlbums.append(EchoServerSharedAlbumRating(from: entry, deleted: false))
+                } else if let deletedAt = self.deletedAlbumRatingTombstones[key] {
+                    outgoingAlbums.append(EchoServerSharedAlbumRating(albumKey: key, rating: 0, updatedAt: deletedAt, deleted: true))
+                }
+            }
+
+            guard !outgoingStats.isEmpty || !outgoingAlbums.isEmpty else { return }
+
+            let cfg = self.echoServerConfig
+            do {
+                let merged = try await self.echoServerClient.syncSharedState(
+                    config: cfg,
+                    payload: EchoServerSharedStatePayload(
+                        trackStats: outgoingStats.isEmpty ? nil : outgoingStats,
+                        albumRatings: outgoingAlbums.isEmpty ? nil : outgoingAlbums
+                    )
+                )
+                self.lastEchoServerSharedStateSyncAt = Date()
+                self.echoServerError = nil
+                if let remoteStats = merged.trackStats {
+                    self.applyMergedRemoteTrackStats(remoteStats, aliasToLocal: aliasToLocal)
+                }
+                if let remoteAlbRatings = merged.albumRatings {
+                    self.applyMergedRemoteAlbumRatings(remoteAlbRatings)
+                }
+            } catch {
+                self.handleEchoServerSyncError(error, silent: true)
+            }
+        }
+    }
+
     private func applyMergedRemotePlaylists(_ remotePlaylists: [EchoServerSharedPlaylist]) {
         let protectedIDs: Set<UUID> = partyPlaylistID.map { [$0] } ?? []
         let result = EchoServerPlaylistMerger.merge(
@@ -1829,18 +2020,7 @@ final class EchoStore {
             }
 
             // Ingest album & artist editorial info bundled alongside the index shards / .myecho
-            for item in outcome.albumEditorial where item.hasDisplayableContent {
-                let key = item.albumKey.lowercased()
-                if let existing = albumEditorialByKey[key], existing.fetchedAt >= item.fetchedAt { continue }
-                albumEditorialByKey[key] = item
-                database.saveAlbumEditorial(item)
-            }
-            for item in outcome.artistEditorial where item.hasDisplayableContent {
-                let key = item.artistKey.lowercased()
-                if let existing = artistEditorialByKey[key], existing.fetchedAt >= item.fetchedAt { continue }
-                artistEditorialByKey[key] = item
-                database.saveArtistEditorial(item)
-            }
+            applyMergedRemoteEditorial(albums: outcome.albumEditorial, artists: outcome.artistEditorial)
 
             if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
                 await syncSharedStateWithEchoServer(silent: true)
@@ -1869,14 +2049,23 @@ final class EchoStore {
         isSyncingEchoServerState = true
         defer { isSyncingEchoServerState = false }
 
+        let (aliasToLocal, localToWire) = buildTrackIDAliasMaps()
         let outgoingPlaylists = EchoServerPlaylistMerger.outgoingPayload(
             syncablePlaylists: syncablePlaylists,
             localTombstones: deletedPlaylistTombstones
         )
+        let outgoingStats = EchoServerTrackMetadataMerger.outgoingTrackStats(
+            localStats: trackStats,
+            localToWireTrackID: localToWire
+        )
+        let outgoingAlbRatings = EchoServerTrackMetadataMerger.outgoingAlbumRatings(
+            localRatings: albumRatings,
+            localTombstones: deletedAlbumRatingTombstones
+        )
         let payload = EchoServerSharedStatePayload(
             playlists: outgoingPlaylists,
-            trackStats: trackStats.values.map { EchoServerSharedTrackStats(from: $0) },
-            albumRatings: albumRatings.values.map { EchoServerSharedAlbumRating(from: $0) },
+            trackStats: outgoingStats,
+            albumRatings: outgoingAlbRatings,
             podcasts: podcasts.filter { !$0.isSingleEpisodesBucket }.map { EchoServerSharedPodcastFeed(from: $0) },
             albumEditorial: Array(albumEditorialByKey.values.filter(\.hasDisplayableContent)),
             artistEditorial: Array(artistEditorialByKey.values.filter(\.hasDisplayableContent))
@@ -1890,64 +2079,18 @@ final class EchoStore {
             if let remotePlaylists = merged.playlists {
                 applyMergedRemotePlaylists(remotePlaylists)
             }
-            // Merge back track ratings & play counts from Echo Server
+            // Merge back track ratings, play counts, last played & online popularity from Echo Server
             if let remoteStats = merged.trackStats {
-                for remote in remoteStats {
-                    var local = trackStats[remote.trackID] ?? TrackStats(trackID: remote.trackID)
-                    var changed = false
-                    if remote.userPlayCount > local.userPlayCount {
-                        local.userPlayCount = remote.userPlayCount
-                        changed = true
-                    }
-                    if let rLast = remote.lastPlayedAt, (local.lastPlayedAt == nil || rLast > local.lastPlayedAt!) {
-                        local.lastPlayedAt = rLast
-                        changed = true
-                    }
-                    if local.userRating != remote.userRating {
-                        local.userRating = remote.userRating
-                        changed = true
-                    }
-                    if changed {
-                        trackStats[remote.trackID] = local
-                        database.saveTrackStats(local)
-                    }
-                }
+                applyMergedRemoteTrackStats(remoteStats, aliasToLocal: aliasToLocal)
             }
-            // Merge back album ratings from Echo Server
+            // Merge back album ratings & deletions from Echo Server
             if let remoteAlbRatings = merged.albumRatings {
-                for remote in remoteAlbRatings {
-                    let key = remote.albumKey.lowercased()
-                    if remote.deleted == true || remote.rating <= 0 {
-                        if let existing = albumRatings[key], remote.updatedAt >= existing.updatedAt {
-                            albumRatings.removeValue(forKey: key)
-                            database.deleteAlbumRating(albumKey: key)
-                        }
-                    } else if albumRatings[key] == nil || remote.updatedAt >= albumRatings[key]!.updatedAt {
-                        let entry = AlbumUserRating(albumKey: key, rating: min(5, max(1, remote.rating)), updatedAt: remote.updatedAt)
-                        albumRatings[key] = entry
-                        database.saveAlbumRating(entry)
-                    }
-                }
+                applyMergedRemoteAlbumRatings(remoteAlbRatings)
             }
             // Merge back newer editorial from Echo Server
-            if let remoteEd = merged.albumEditorial {
-                for item in remoteEd {
-                    if albumEditorialByKey[item.albumKey] == nil {
-                        albumEditorialByKey[item.albumKey] = item
-                        database.saveAlbumEditorial(item)
-                    }
-                }
-            }
-            if let remoteArtEd = merged.artistEditorial {
-                for item in remoteArtEd {
-                    if artistEditorialByKey[item.artistKey] == nil {
-                        artistEditorialByKey[item.artistKey] = item
-                        database.saveArtistEditorial(item)
-                    }
-                }
-            }
+            applyMergedRemoteEditorial(albums: merged.albumEditorial, artists: merged.artistEditorial)
             if !silent {
-                showToast("Synced playlists, ratings, podcasts & editorial cache with \(echoServerConfig.serverName)")
+                showToast("Synced playlists, ratings, track metadata, podcasts & editorial cache with \(echoServerConfig.serverName)")
             }
         } catch {
             handleEchoServerSyncError(error, silent: silent)
@@ -5396,11 +5539,14 @@ final class EchoStore {
     }
 
     func recordUserPlay(for track: Track) {
+        let now = Date()
         var current = trackStats[track.id] ?? TrackStats(trackID: track.id)
         current.userPlayCount += 1
-        current.lastPlayedAt = Date()
+        current.lastPlayedAt = now
+        current.updatedAt = now
         trackStats[track.id] = current
         database.saveTrackStats(current)
+        scheduleEchoServerTrackMetadataSync(trackIDs: [track.id])
 
         // Opportunistically enrich this track's online popularity if not fetched yet
         if onlinePopularityEnabled && current.onlinePopularity == nil {
@@ -5437,24 +5583,19 @@ final class EchoStore {
 
     func setUserRating(_ rating: Int?, for track: Track) {
         let clamped: Int? = rating.flatMap { $0 >= 1 ? min(5, $0) : nil }
+        let now = Date()
         var current = trackStats[track.id] ?? TrackStats(trackID: track.id)
         if current.userRating == clamped { return }
         current.userRating = clamped
+        current.ratingUpdatedAt = now
+        current.updatedAt = now
         trackStats[track.id] = current
         database.saveTrackStats(current)
-        if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
-            let updatedStats = EchoServerSharedTrackStats(from: current, updatedAt: Date())
-            Task {
-                _ = try? await echoServerClient.syncSharedState(
-                    config: echoServerConfig,
-                    payload: EchoServerSharedStatePayload(trackStats: [updatedStats])
-                )
-            }
-        }
+        scheduleEchoServerTrackMetadataSync(trackIDs: [track.id])
     }
 
     func explicitAlbumRating(for album: AlbumGroup) -> Int? {
-        albumRatings[album.id]?.rating
+        albumRatings[album.id.lowercased()]?.rating
     }
 
     func averageTrackRating(for album: AlbumGroup) -> Double? {
@@ -5465,7 +5606,7 @@ final class EchoStore {
 
     /// Explicit 1–5 album rating if set, otherwise the average rating of rated tracks on the album (0 if unrated).
     func effectiveAlbumRating(for album: AlbumGroup) -> Double {
-        if let explicit = albumRatings[album.id]?.rating {
+        if let explicit = albumRatings[album.id.lowercased()]?.rating {
             return Double(explicit)
         }
         return averageTrackRating(for: album) ?? 0
@@ -5473,32 +5614,22 @@ final class EchoStore {
 
     func setAlbumRating(_ rating: Int?, for album: AlbumGroup) {
         let clamped: Int? = rating.flatMap { $0 >= 1 ? min(5, $0) : nil }
+        let key = album.id.lowercased()
         let now = Date()
         if let clamped {
-            let entry = AlbumUserRating(albumKey: album.id, rating: clamped, updatedAt: now)
-            albumRatings[album.id] = entry
+            let entry = AlbumUserRating(albumKey: key, rating: clamped, updatedAt: now)
+            albumRatings[key] = entry
+            if deletedAlbumRatingTombstones.removeValue(forKey: key) != nil {
+                persistDeletedAlbumRatingTombstones()
+            }
             database.saveAlbumRating(entry)
-            if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
-                let shared = EchoServerSharedAlbumRating(from: entry, deleted: false)
-                Task {
-                    _ = try? await echoServerClient.syncSharedState(
-                        config: echoServerConfig,
-                        payload: EchoServerSharedStatePayload(albumRatings: [shared])
-                    )
-                }
-            }
+            scheduleEchoServerTrackMetadataSync(albumKeys: [key])
         } else {
-            albumRatings.removeValue(forKey: album.id)
-            database.deleteAlbumRating(albumKey: album.id)
-            if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
-                let deleted = EchoServerSharedAlbumRating(from: AlbumUserRating(albumKey: album.id, rating: 0, updatedAt: now), deleted: true)
-                Task {
-                    _ = try? await echoServerClient.syncSharedState(
-                        config: echoServerConfig,
-                        payload: EchoServerSharedStatePayload(albumRatings: [deleted])
-                    )
-                }
-            }
+            albumRatings.removeValue(forKey: key)
+            deletedAlbumRatingTombstones[key] = now
+            persistDeletedAlbumRatingTombstones()
+            database.deleteAlbumRating(albumKey: key)
+            scheduleEchoServerTrackMetadataSync(albumKeys: [key])
         }
     }
 
@@ -5654,11 +5785,13 @@ final class EchoStore {
             current.onlineListeners = res.listeners
             current.onlineSource = res.source
             current.onlineFetchedAt = now
+            current.updatedAt = now
             trackStats[res.trackID] = current
             toSave.append(current)
         }
         if !toSave.isEmpty {
             database.saveTrackStatsBatch(toSave)
+            scheduleEchoServerTrackMetadataSync(trackIDs: toSave.map(\.trackID))
         }
         if let aStats = batch.artistStats {
             artistStats[aStats.artistKey] = aStats
