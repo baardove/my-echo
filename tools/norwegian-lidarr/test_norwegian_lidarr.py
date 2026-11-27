@@ -412,6 +412,16 @@ class NorwegianLidarrTests(unittest.TestCase):
         self.assertEqual(parsed[0]["audience"], "Norwegian")
         self.assertEqual(parsed[1]["name"], "Vamp")
 
+        # Truncated JSON recovery (e.g. MAX_TOKENS cutoff mid-array)
+        truncated = (
+            '{ "artists": [ '
+            '{ "name": "Dagny", "origin": "Tromsø, Norway", "genre": "Pop", "audience": "Norwegian", "reason": "Pop hitmaker" }, '
+            '{ "name": "Astrid S", "origin": "Berkåk, Norway", "genre": "Pop", "audience": "Norwegian", "reason": "Chart-topping singer" }, '
+            '{ "name": "Gabrielle", "origin": "Bergen, Norway", "reason": "Cut off mid-senten'
+        )
+        recovered = nl.parse_ai_artist_suggestions(truncated)
+        self.assertEqual([a["name"] for a in recovered], ["Dagny", "Astrid S"])
+
     def test_ai_discovery_and_auto_add_to_lidarr(self) -> None:
         import time
 

@@ -814,16 +814,48 @@ class AIDiscoveryError(Exception):
         self.status_code = status_code
 
 
+def _recover_truncated_artist_objects(text: str) -> List[Dict[str, Any]]:
+    """Recover complete JSON artist objects from a truncated LLM response like '{"artists": [{...}, {"name": "Dagny", ...'."""
+    arr_start = text.find("[")
+    if arr_start == -1:
+        return []
+    dec = json.JSONDecoder()
+    idx = arr_start + 1
+    n = len(text)
+    recovered: List[Dict[str, Any]] = []
+    while idx < n:
+        ch = text[idx]
+        if ch in " \t\r\n,":
+            idx += 1
+            continue
+        if ch == "]":
+            break
+        if ch == "{":
+            try:
+                obj, end_idx = dec.raw_decode(text, idx)
+                if isinstance(obj, dict) and (obj.get("name") or obj.get("artist") or obj.get("artistName")):
+                    recovered.append(obj)
+                idx = end_idx
+                continue
+            except json.JSONDecodeError:
+                # Hit the truncated trailing object — stop cleanly and keep all complete objects before it
+                break
+        idx += 1
+    return recovered
+
+
 def _extract_json_payload(raw_text: str) -> Any:
-    """Extract JSON array or object from raw LLM output (handles markdown fences & prose wrappers)."""
+    """Extract JSON array or object from raw LLM output (handles markdown fences, prose wrappers & MAX_TOKENS truncation)."""
     text = (raw_text or "").strip()
     if not text:
         raise AIDiscoveryError("AI model returned an empty response.", 502)
 
-    # Strip ```json ... ``` fences if present
+    # Strip ```json ... ``` fences if present (including unclosed trailing fence on truncation)
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
     if fence:
         text = fence.group(1).strip()
+    elif text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE).strip()
 
     try:
         return json.loads(text)
@@ -839,6 +871,11 @@ def _extract_json_payload(raw_text: str) -> Any:
                 return json.loads(text[start : end + 1])
             except json.JSONDecodeError:
                 continue
+
+    # Last-resort recovery for truncated JSON outputs (e.g. MAX_TOKENS cutoff mid-array)
+    recovered = _recover_truncated_artist_objects(text)
+    if recovered:
+        return {"artists": recovered}
 
     raise AIDiscoveryError(f"Could not parse JSON artist list from AI response: {text[:220]}", 502)
 
@@ -952,20 +989,39 @@ class AIDiscoveryClient:
                 url = f"{api_base}?key={urllib.parse.quote(key)}"
             else:
                 url = f"{api_base}/models/{urllib.parse.quote(mdl)}:generateContent?key={urllib.parse.quote(key)}"
-            gen_cfg: Dict[str, Any] = {"temperature": 0.4, "maxOutputTokens": 4096}
-            if expect_json:
-                gen_cfg["responseMimeType"] = "application/json"
-            payload = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": gen_cfg,
-            }
-            data = self._post_json(url, payload, timeout=self.timeout)
+
+            def call_gemini(disable_thinking: bool, max_tokens: int) -> Dict[str, Any]:
+                gen_cfg: Dict[str, Any] = {"temperature": 0.4, "maxOutputTokens": max_tokens}
+                if expect_json:
+                    gen_cfg["responseMimeType"] = "application/json"
+                if disable_thinking and "2.5" in mdl and "pro" not in mdl.lower():
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": gen_cfg,
+                }
+                return self._post_json(url, payload, timeout=self.timeout)
+
+            try:
+                data = call_gemini(disable_thinking=True, max_tokens=16384)
+            except AIDiscoveryError as exc:
+                if "thinking" in exc.message.lower() or exc.status_code == 400:
+                    data = call_gemini(disable_thinking=False, max_tokens=16384)
+                else:
+                    raise
+
             cands = data.get("candidates") or []
             if not cands:
                 raise AIDiscoveryError("Gemini returned no candidates.", 502)
             parts = ((cands[0].get("content") or {}).get("parts") or [])
-            texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+            texts = [
+                str(p.get("text") or "")
+                for p in parts
+                if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            ]
+            if not texts:
+                texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
             return "\n".join(texts).strip()
 
         if prov == "openai":
