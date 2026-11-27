@@ -919,6 +919,18 @@
           </select>
         </div>
         <div>
+          <div class="stat-k" style="margin-bottom:4px;">Artist Nationality</div>
+          <select id="fltNationality" class="search-input" onchange="onAdvFilterChange()">
+            <option value="">All Nationalities</option>
+          </select>
+        </div>
+        <div>
+          <div class="stat-k" style="margin-bottom:4px;">Audience</div>
+          <select id="fltAudience" class="search-input" onchange="onAdvFilterChange()">
+            <option value="">All Audiences</option>
+          </select>
+        </div>
+        <div>
           <div class="stat-k" style="margin-bottom:4px;">BPM Speed</div>
           <div style="display:flex;gap:6px;">
             <input id="fltBPMMin" class="search-input" type="number" min="40" max="220" placeholder="Min" onchange="onAdvFilterChange()" />
@@ -1937,8 +1949,11 @@ let advAvoidMaxRating = 0;
 let advEra = "";
 let advGenre = "";
 let advTag = "";
+let advNationality = "";
+let advAudience = "";
 let advBPMMin = "";
 let advBPMMax = "";
+let nationalityPresets = ["Norwegian","International","Nordic","Swedish","Danish","American","British","German","French","Canadian","Australian","Irish","Dutch","Italian","Spanish","Icelandic","Finnish","Japanese","South Korean","Brazilian"];
 let djProfiles = [];
 let lastPersistSaveTs = 0;
 let pendingRestoreResume = null; // { timeSec, wasPlaying, title }
@@ -1986,6 +2001,8 @@ function savePersistentState(force = false) {
       advEra,
       advGenre,
       advTag,
+      advNationality,
+      advAudience,
       advBPMMin,
       advBPMMax,
       masterVolume,
@@ -2058,7 +2075,7 @@ function toggleAdvancedSearch() {
   savePersistentState(true);
 }
 function hasActiveAdvFilters() {
-  return advMinRating > 0 || advAvoidMaxRating > 0 || !!advEra || !!advGenre || !!advTag || !!advBPMMin || !!advBPMMax;
+  return advMinRating > 0 || advAvoidMaxRating > 0 || !!advEra || !!advGenre || !!advTag || !!advNationality || !!advAudience || !!advBPMMin || !!advBPMMax;
 }
 function parseRatingSelectVal(raw) {
   const s = String(raw || "0");
@@ -2076,6 +2093,8 @@ function onAdvFilterChange() {
   advEra = document.getElementById("fltEra").value;
   advGenre = document.getElementById("fltGenre").value;
   advTag = document.getElementById("fltTag").value;
+  advNationality = document.getElementById("fltNationality")?.value || "";
+  advAudience = document.getElementById("fltAudience")?.value || "";
   advBPMMin = document.getElementById("fltBPMMin").value.trim();
   advBPMMax = document.getElementById("fltBPMMax").value.trim();
   document.getElementById("advToggleBtn").classList.toggle("btn-cyan", advOpen || hasActiveAdvFilters());
@@ -2084,12 +2103,14 @@ function onAdvFilterChange() {
   savePersistentState(true);
 }
 function clearAdvancedFilters() {
-  advMinRating = 0; advAvoidMaxRating = 0; advEra = ""; advGenre = ""; advTag = ""; advBPMMin = ""; advBPMMax = "";
+  advMinRating = 0; advAvoidMaxRating = 0; advEra = ""; advGenre = ""; advTag = ""; advNationality = ""; advAudience = ""; advBPMMin = ""; advBPMMax = "";
   document.getElementById("fltProfilePreset").value = "";
   document.getElementById("fltMinRating").value = "0";
   document.getElementById("fltEra").value = "";
   document.getElementById("fltGenre").value = "";
   document.getElementById("fltTag").value = "";
+  if (document.getElementById("fltNationality")) document.getElementById("fltNationality").value = "";
+  if (document.getElementById("fltAudience")) document.getElementById("fltAudience").value = "";
   document.getElementById("fltBPMMin").value = "";
   document.getElementById("fltBPMMax").value = "";
   document.getElementById("libSearch").value = "";
@@ -2107,6 +2128,8 @@ function buildFilterQueryString() {
   if (advEra) parts.push("era=" + encodeURIComponent(advEra));
   if (advGenre) parts.push("genre=" + encodeURIComponent(advGenre));
   if (advTag) parts.push("tag=" + encodeURIComponent(advTag));
+  if (advNationality) parts.push("nationality=" + encodeURIComponent(advNationality));
+  if (advAudience) parts.push("audience=" + encodeURIComponent(advAudience));
   if (advBPMMin) parts.push("bpmMin=" + encodeURIComponent(advBPMMin));
   if (advBPMMax) parts.push("bpmMax=" + encodeURIComponent(advBPMMax));
   return parts.join("&");
@@ -2123,18 +2146,24 @@ function applyProfileToLibraryFilter(profileId) {
   advEra = (p.eras && p.eras.length) ? p.eras.join(",") : "";
   advGenre = (p.genres && p.genres.length) ? p.genres.join(",") : "";
   advTag = (p.tags && p.tags.length) ? p.tags.join(",") : "";
+  advNationality = (p.nationalities && p.nationalities.length) ? p.nationalities.join(",") : "";
+  advAudience = (p.audiences && p.audiences.length) ? p.audiences.join(",") : "";
   advBPMMin = p.minBPM ? String(Math.round(p.minBPM)) : "";
   advBPMMax = p.maxBPM ? String(Math.round(p.maxBPM)) : "";
 
   document.getElementById("fltProfilePreset").value = p.id;
   document.getElementById("fltMinRating").value = formatRatingSelectVal(advMinRating, advAvoidMaxRating);
-  // Ensure multi-value era/genre options exist in dropdown if profile has multiple
+  // Ensure multi-value era/genre/nationality/audience options exist in dropdown if profile has multiple
   ensureSelectOption("fltEra", advEra);
   ensureSelectOption("fltGenre", advGenre);
   ensureSelectOption("fltTag", advTag);
+  ensureSelectOption("fltNationality", advNationality);
+  ensureSelectOption("fltAudience", advAudience);
   document.getElementById("fltEra").value = advEra;
   document.getElementById("fltGenre").value = advGenre;
   document.getElementById("fltTag").value = advTag;
+  if (document.getElementById("fltNationality")) document.getElementById("fltNationality").value = advNationality;
+  if (document.getElementById("fltAudience")) document.getElementById("fltAudience").value = advAudience;
   document.getElementById("fltBPMMin").value = advBPMMin;
   document.getElementById("fltBPMMax").value = advBPMMax;
   document.getElementById("advToggleBtn").classList.add("btn-cyan");
@@ -2163,6 +2192,8 @@ function buildAdHocFilterProfile() {
     genres: splitCSV(advGenre),
     eras: splitCSV(advEra),
     tags: splitCSV(advTag),
+    nationalities: splitCSV(advNationality),
+    audiences: splitCSV(advAudience),
     minRating: advMinRating || 0,
     avoidMaxRating: advAvoidMaxRating || 0,
     minBPM: parseFloat(advBPMMin) || 0,
@@ -2219,17 +2250,38 @@ async function loadWebFacets() {
   try {
     const res = await fetch("/api/v2/web/facets", { headers: HEADERS });
     const f = await res.json();
+    if (Array.isArray(f.nationalityPresets) && f.nationalityPresets.length) {
+      nationalityPresets = f.nationalityPresets;
+    }
     const gSel = document.getElementById("fltGenre");
     const tSel = document.getElementById("fltTag");
+    const nSel = document.getElementById("fltNationality");
+    const aSel = document.getElementById("fltAudience");
     if (gSel) {
       gSel.innerHTML = '<option value="">All Genres</option>' +
         (f.genres || []).map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+      ensureSelectOption("fltGenre", advGenre);
       gSel.value = advGenre;
     }
     if (tSel) {
       tSel.innerHTML = '<option value="">All Tags / Decades / Vibes</option>' +
         (f.tags || []).map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+      ensureSelectOption("fltTag", advTag);
       tSel.value = advTag;
+    }
+    if (nSel) {
+      const nats = f.nationalities || [];
+      nSel.innerHTML = '<option value="">All Nationalities</option>' +
+        nats.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+      ensureSelectOption("fltNationality", advNationality);
+      nSel.value = advNationality;
+    }
+    if (aSel) {
+      const auds = f.audiences || [];
+      aSel.innerHTML = '<option value="">All Audiences</option>' +
+        auds.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
+      ensureSelectOption("fltAudience", advAudience);
+      aSel.value = advAudience;
     }
   } catch (e) {}
 }
@@ -2414,10 +2466,12 @@ async function loadLibrary(append) {
         card.className = "album-card";
         card.onclick = () => openAlbumModal(alb);
         const yrText = alb.year ? ` · ${alb.year}` : "";
+        const audLabel = formatNatAudSummary(alb.artistNationality, alb.audience);
         card.innerHTML = `
           <img class="album-art" loading="lazy" src="${artURL(alb.artworkHash)}" alt="" />
           <div class="album-title" title="${esc(alb.title)}">${esc(alb.title)}</div>
           <div class="album-sub">${esc(alb.artist)}${yrText} · ${alb.trackCount} tracks</div>
+          ${audLabel ? `<div class="mono" style="font-size:10px;color:var(--cyan);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(audLabel)}</div>` : ""}
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:2px;">
             ${renderStarsHTML(alb.userRating, "album", alb.albumKey)}
           </div>
@@ -2448,7 +2502,11 @@ async function loadLibrary(append) {
       libOffset += batch.length;
       libHasMore = !!data.hasMore;
     } else if (libSubView === "artists") {
-      const res = await fetch(`/api/v2/web/artists?q=${q}&offset=${libOffset}&limit=80`, { headers: HEADERS });
+      const artQS = [];
+      if (q) artQS.push("q=" + q);
+      if (advNationality) artQS.push("nationality=" + encodeURIComponent(advNationality));
+      if (advAudience) artQS.push("audience=" + encodeURIComponent(advAudience));
+      const res = await fetch(`/api/v2/web/artists?offset=${libOffset}&limit=80${artQS.length ? "&" + artQS.join("&") : ""}`, { headers: HEADERS });
       const data = await res.json();
       if (myGen !== libFetchGen) return;
       document.getElementById("libSummary").textContent = `${data.total.toLocaleString()} artists · A–Z`;
@@ -2461,10 +2519,12 @@ async function loadLibrary(append) {
         const card = document.createElement("div");
         card.className = "album-card";
         card.onclick = () => openArtistModal(art);
+        const natAud = formatNatAudSummary(art.artistNationality, art.audience);
         card.innerHTML = `
           <img class="album-art" loading="lazy" style="border-radius:50%;" src="${artURL(art.artworkHash)}" alt="" />
           <div class="album-title" style="text-align:center;">${esc(art.name)}</div>
           <div class="album-sub" style="text-align:center;">${art.albumCount} albums · ${art.trackCount} tracks</div>
+          ${natAud ? `<div class="mono" style="font-size:10px;color:var(--cyan);text-align:center;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(natAud)}</div>` : ""}
         `;
         lastLibGroupGrid.appendChild(card);
       }
@@ -2523,12 +2583,113 @@ async function loadLibrary(append) {
   }
 }
 
+function formatNatAudSummary(nat, aud) {
+  const n = String(nat || "").trim();
+  const aList = Array.isArray(aud) ? aud.filter(Boolean) : [];
+  if (!n && !aList.length) return "";
+  const aStr = aList.join(", ");
+  if (n && aStr) {
+    if (aList.length === 1 && aList[0].toLowerCase() === n.toLowerCase()) {
+      return n;
+    }
+    return `${n} · Audience: ${aStr}`;
+  }
+  return n || `Audience: ${aStr}`;
+}
+
+function renderNatAudBadgesHTML(nat, aud, editableCall) {
+  const n = String(nat || "").trim();
+  const aList = Array.isArray(aud) ? aud.filter(Boolean) : [];
+  const parts = [];
+  if (n) parts.push(`<span class="badge dim" title="Artist Nationality">Origin: ${esc(n)}</span>`);
+  if (aList.length) parts.push(`<span class="badge cyan" title="Listener Audience">Audience: ${esc(aList.join(", "))}</span>`);
+  if (!parts.length) parts.push(`<span class="badge dim">Nationality / Audience: Not set</span>`);
+  if (CAN_MUTATE && editableCall) {
+    parts.push(`<button type="button" class="btn btn-dim btn-sm" style="padding:2px 8px;font-size:10.5px;" onclick="${editableCall}">Edit</button>`);
+  }
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 10px;">${parts.join("")}</div>`;
+}
+
+function openNationalityAudienceModal(kind, id, displayName, currentNat, currentAud, onSaved) {
+  const audArr = Array.isArray(currentAud) ? currentAud.filter(Boolean) : [];
+  const body = document.getElementById("modalBody");
+  const presets = (nationalityPresets && nationalityPresets.length) ? nationalityPresets : ["Norwegian","International","Nordic","Swedish","Danish","American","British","German","French"];
+  const kindLabel = kind === "artist" ? "ARTIST" : (kind === "album" ? "ALBUM" : "TRACK");
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <div>
+        <div class="card-title" style="margin-bottom:3px;color:var(--cyan);">${kindLabel} NATIONALITY &amp; AUDIENCE</div>
+        <h2 style="margin:0;">${esc(displayName)}</h2>
+      </div>
+      <button class="btn btn-dim btn-sm" onclick="closeModal()">Close</button>
+    </div>
+    <p class="mono" style="font-size:11.5px;margin:0 0 14px;line-height:1.45;">
+      <strong>Artist Nationality</strong> is where the artist is from (e.g. Norwegian).
+      <strong>Audience</strong> is which nationalities listen to them (e.g. International for Alan Walker, Norwegian for Vamp).
+      ${kind !== "artist" ? "Leave blank to inherit from the artist/album." : ""}
+    </p>
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <div class="stat-k" style="margin-bottom:5px;">Artist Nationality</div>
+        <input id="metaNatInput" class="search-input" value="${esc(currentNat || "")}" placeholder="e.g. Norwegian, Swedish, American, British" />
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
+          ${presets.filter(x => x !== "International" && x !== "Nordic").slice(0, 12).map(p => `<button type="button" class="chip" style="font-size:11px;padding:3px 8px;" onclick="document.getElementById('metaNatInput').value='${esc(p)}'">${esc(p)}</button>`).join("")}
+        </div>
+      </div>
+      <div>
+        <div class="stat-k" style="margin-bottom:5px;">Audience (comma separated — who listens to this music)</div>
+        <input id="metaAudInput" class="search-input" value="${esc(audArr.join(", "))}" placeholder="e.g. International, Norwegian, Nordic, Swedish" />
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
+          ${presets.slice(0, 14).map(p => `<button type="button" class="chip" style="font-size:11px;padding:3px 8px;" onclick="toggleAudienceChip('${esc(p)}')">${esc(p)}</button>`).join("")}
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">
+      <button class="btn btn-dim" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-mint" id="metaSaveBtn">Save</button>
+    </div>
+  `;
+  document.getElementById("metaSaveBtn").onclick = async () => {
+    const nat = document.getElementById("metaNatInput").value.trim();
+    const aud = document.getElementById("metaAudInput").value.split(",").map(s => s.trim()).filter(Boolean);
+    const payload = { artistNationality: nat, audience: aud };
+    if (kind === "track") payload.trackId = id;
+    else if (kind === "album") payload.albumKey = id;
+    else payload.artistKey = id;
+    const res = await fetch("/api/v2/web/metadata", {
+      method: "POST",
+      headers: { ...HEADERS, "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) { showToast("Could not save nationality & audience"); return; }
+    showToast(`Saved nationality & audience for ${displayName}`);
+    closeModal();
+    loadWebFacets();
+    if (typeof onSaved === "function") onSaved(nat, aud);
+    else loadLibrary(false);
+  };
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function toggleAudienceChip(val) {
+  const input = document.getElementById("metaAudInput");
+  if (!input) return;
+  const parts = input.value.split(",").map(s => s.trim()).filter(Boolean);
+  const idx = parts.findIndex(x => x.toLowerCase() === val.toLowerCase());
+  if (idx >= 0) parts.splice(idx, 1);
+  else parts.push(val);
+  input.value = parts.join(", ");
+}
+
 function renderTrackRow(tr, onPlay) {
   const row = document.createElement("div");
   row.className = "track-row";
   row.dataset.trackId = tr.id;
   const qual = [tr.format, tr.formatDetail].filter(Boolean).join(" ");
   const bpmTag = tr.bpm ? `<span class="badge amber track-hide-sm">${Math.round(tr.bpm)} BPM</span>` : "";
+  const audBadge = (tr.audience && tr.audience.length)
+    ? `<span class="badge cyan track-hide-sm" title="Origin: ${esc(tr.artistNationality || "—")} · Audience: ${esc(tr.audience.join(", "))}">${esc(tr.audience[0])}</span>`
+    : (tr.artistNationality ? `<span class="badge dim track-hide-sm" title="Artist Nationality">${esc(tr.artistNationality)}</span>` : "");
   row.innerHTML = `
     <div class="thumb-wrap">
       <img class="track-thumb" loading="lazy" src="${artURL(tr.artworkHash)}" alt="" />
@@ -2543,6 +2704,7 @@ function renderTrackRow(tr, onPlay) {
     </div>
     <div style="display:flex;align-items:center;gap:6px;" class="track-hide-sm">
       ${renderStarsHTML(tr.userRating, "track", tr.id)}
+      ${audBadge}
       ${bpmTag}
       <span class="badge ${tr.isHiRes ? "hires" : ""}">${esc(qual)}</span>
     </div>
@@ -2552,9 +2714,11 @@ function renderTrackRow(tr, onPlay) {
       <button class="btn btn-dim btn-sm" title="Add to Browser Queue">+ Q</button>
       <button class="btn btn-amber btn-sm" title="Add to AI Radio DJ">+ DJ</button>
       <button class="btn btn-mag btn-sm" title="Request in Party Mode">+ Party</button>
+      ${CAN_MUTATE ? `<button class="btn btn-dim btn-sm" title="Edit Artist Nationality &amp; Audience">🌍</button>` : ""}
     </div>
   `;
-  const [bPlay, bQ, bDJ, bParty] = row.querySelectorAll(".row-actions button");
+  const rowBtns = row.querySelectorAll(".row-actions button");
+  const [bPlay, bQ, bDJ, bParty, bMeta] = rowBtns;
   bPlay.onclick = e => {
     e.stopPropagation();
     if (currentTrackObj && currentTrackObj.id === tr.id) { togglePlay(); }
@@ -2563,6 +2727,12 @@ function renderTrackRow(tr, onPlay) {
   bQ.onclick = e => { e.stopPropagation(); enqueueTrack(tr); };
   bDJ.onclick = e => { e.stopPropagation(); addTrackToDJ(tr.id, tr.title); };
   bParty.onclick = e => { e.stopPropagation(); addTrackToParty(tr.id, tr.title); };
+  if (bMeta) {
+    bMeta.onclick = e => {
+      e.stopPropagation();
+      openNationalityAudienceModal("track", tr.id, `${tr.artist} — ${tr.title}`, tr.artistNationality, tr.audience);
+    };
+  }
   row.ondblclick = onPlay;
   return row;
 }
@@ -2611,6 +2781,8 @@ async function openAlbumModal(alb) {
   const res = await fetch(`/api/v2/web/album?key=${encodeURIComponent(alb.albumKey)}`, { headers: HEADERS });
   const data = await res.json();
   const tracks = data.tracks || [];
+  const effNat = data.artistNationality || alb.artistNationality || "";
+  const effAud = (data.audience && data.audience.length) ? data.audience : (alb.audience || []);
   const body = document.getElementById("modalBody");
   body.innerHTML = `
     <div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-bottom:16px;">
@@ -2619,7 +2791,8 @@ async function openAlbumModal(alb) {
         <div class="card-title" style="margin-bottom:4px;">ALBUM${data.editorial?.label ? " · " + esc(data.editorial.label) : ""}</div>
         <h2 style="margin:0 0 6px;">${esc(alb.title)}</h2>
         <div style="margin-bottom:8px;">${renderStarsHTML(data.userRating ?? alb.userRating, "album", alb.albumKey)}</div>
-        <div class="mono" style="margin-bottom:10px;">${esc(alb.artist)}${alb.year ? " · " + alb.year : ""}${data.editorial?.releaseDate ? " (" + esc(data.editorial.releaseDate) + ")" : ""} · ${tracks.length} tracks · ${fmtDur(alb.totalDuration)}</div>
+        <div class="mono" style="margin-bottom:6px;">${esc(alb.artist)}${alb.year ? " · " + alb.year : ""}${data.editorial?.releaseDate ? " (" + esc(data.editorial.releaseDate) + ")" : ""} · ${tracks.length} tracks · ${fmtDur(alb.totalDuration)}</div>
+        <div id="mAlbMetaRow"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-mint" id="mPlayAlb">${ico("play")} Play Album</button>
           <button class="btn btn-dim" id="mQueueAlb">+ Queue</button>
@@ -2631,6 +2804,17 @@ async function openAlbumModal(alb) {
     </div>
     <div class="track-list" id="mTrackList"></div>
   `;
+  const albMetaWrap = document.getElementById("mAlbMetaRow");
+  albMetaWrap.innerHTML = renderNatAudBadgesHTML(effNat, effAud, "");
+  if (CAN_MUTATE) {
+    const eb = document.createElement("button");
+    eb.type = "button";
+    eb.className = "btn btn-dim btn-sm";
+    eb.style.cssText = "padding:2px 8px;font-size:10.5px;";
+    eb.textContent = "Edit Origin / Audience";
+    eb.onclick = () => openNationalityAudienceModal("album", alb.albumKey, alb.title, effNat, effAud, () => { loadLibrary(false); openAlbumModal(alb); });
+    albMetaWrap.firstElementChild?.appendChild(eb);
+  }
   document.getElementById("mPlayAlb").onclick = () => { startQueue(tracks, 0); };
   document.getElementById("mQueueAlb").onclick = () => { playQueue.push(...tracks); updateQueueCount(); renderSidebarQueue(); showToast(`Queued ${tracks.length} tracks`); };
   document.getElementById("mDJAlb").onclick = () => { closeModal(); createDJSession("album", alb.albumKey); };
@@ -2644,9 +2828,11 @@ async function openArtistModal(art) {
   const res = await fetch(`/api/v2/web/artist?key=${encodeURIComponent(art.artistKey)}`, { headers: HEADERS });
   const data = await res.json();
   const tracks = data.tracks || [];
+  const effNat = data.artistNationality || art.artistNationality || "";
+  const effAud = (data.audience && data.audience.length) ? data.audience : (art.audience || []);
   const body = document.getElementById("modalBody");
   body.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:14px;flex-wrap:wrap;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:10px;flex-wrap:wrap;">
       <div style="display:flex;gap:14px;align-items:center;flex:1;min-width:220px;">
         <img src="${data.editorial?.imageURL ? esc(data.editorial.imageURL) : artURL(art.artworkHash)}" style="width:78px;height:78px;border-radius:50%;object-fit:cover;border:1px solid var(--border-strong);" />
         <div>
@@ -2661,9 +2847,21 @@ async function openArtistModal(art) {
         <button class="btn btn-dim" onclick="closeModal()">Close</button>
       </div>
     </div>
+    <div id="mArtMetaRow"></div>
     ${data.editorial?.summary ? `<p style="font-size:12.5px;color:var(--text-2);line-height:1.5;margin:0 0 14px;">${esc(data.editorial.summary)}</p>` : ""}
     <div class="track-list" id="mTrackList"></div>
   `;
+  const artMetaWrap = document.getElementById("mArtMetaRow");
+  artMetaWrap.innerHTML = renderNatAudBadgesHTML(effNat, effAud, "");
+  if (CAN_MUTATE) {
+    const eb = document.createElement("button");
+    eb.type = "button";
+    eb.className = "btn btn-dim btn-sm";
+    eb.style.cssText = "padding:2px 8px;font-size:10.5px;";
+    eb.textContent = "Edit Origin / Audience";
+    eb.onclick = () => openNationalityAudienceModal("artist", art.artistKey, art.name, effNat, effAud, () => { loadLibrary(false); openArtistModal(art); });
+    artMetaWrap.firstElementChild?.appendChild(eb);
+  }
   document.getElementById("mPlayArt").onclick = () => { startQueue(tracks, 0); };
   document.getElementById("mDJArt").onclick = () => { closeModal(); createDJSession("artist", art.artistKey); };
   const tl = document.getElementById("mTrackList");
@@ -4044,6 +4242,8 @@ function openProfileEditorModal(prof) {
       <div><div class="stat-k" style="margin-bottom:4px;">Include Genres (comma separated)</div><input id="peGenres" class="search-input" value="${esc((p.genres||[]).join(", "))}" placeholder="Electronic, Dance, Pop (blank = any)" /></div>
       <div><div class="stat-k" style="margin-bottom:4px;">Exclude Genres (comma separated)</div><input id="peExclude" class="search-input" value="${esc((p.excludeGenres||[]).join(", "))}" placeholder="Christmas, Classical" /></div>
       <div><div class="stat-k" style="margin-bottom:4px;">Smart Tags / Vibes (comma separated)</div><input id="peTags" class="search-input" value="${esc((p.tags||[]).join(", "))}" placeholder="Upbeat, High Energy, Chill" /></div>
+      <div><div class="stat-k" style="margin-bottom:4px;">Artist Nationalities (comma separated)</div><input id="peNationalities" class="search-input" value="${esc((p.nationalities||[]).join(", "))}" placeholder="Norwegian, Swedish (blank = any)" /></div>
+      <div><div class="stat-k" style="margin-bottom:4px;">Listener Audiences (comma separated)</div><input id="peAudiences" class="search-input" value="${esc((p.audiences||[]).join(", "))}" placeholder="Norwegian, International (blank = any)" /></div>
       <div>
         <div class="stat-k" style="margin-bottom:4px;">Star Rating Rule</div>
         <select id="peMinRating" class="search-input">
@@ -4123,6 +4323,8 @@ async function saveDJProfileFromModal(existingId) {
     genres: splitCSV(document.getElementById("peGenres").value),
     excludeGenres: splitCSV(document.getElementById("peExclude").value),
     tags: splitCSV(document.getElementById("peTags").value),
+    nationalities: splitCSV(document.getElementById("peNationalities")?.value || ""),
+    audiences: splitCSV(document.getElementById("peAudiences")?.value || ""),
     eras,
     ...parseRatingSelectVal(document.getElementById("peMinRating").value),
     minBPM: parseFloat(document.getElementById("peMinBPM").value) || 0,
@@ -5492,23 +5694,55 @@ function openQRModal(title, urlStr) {
   document.getElementById("modalBackdrop").classList.remove("hidden");
 }
 
-async function openRadioShareModal() {
+let radioShareActiveTab = "";
+let remoteUnifiedActiveTab = "";
+
+async function openRadioShareModal(preferredTab = "") {
   if (!IS_ADMIN) return;
   await refreshRemoteStatus();
   const urls = remoteStatusCache?.urls || {};
-  const set = (urls.public && Object.keys(urls.public).length) ? urls.public : (urls.lan || {});
-  const isPub = !!(urls.public && Object.keys(urls.public).length);
+  const hasPub = !!(urls.public && Object.keys(urls.public).length);
+  if (preferredTab === "lan" || preferredTab === "wan") {
+    radioShareActiveTab = preferredTab;
+  } else if (!radioShareActiveTab) {
+    radioShareActiveTab = hasPub ? "wan" : "lan";
+  }
+  renderRadioShareModal();
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function switchRadioShareTab(tab) {
+  radioShareActiveTab = (tab === "lan") ? "lan" : "wan";
+  renderRadioShareModal();
+}
+
+function renderRadioShareModal() {
+  const urls = remoteStatusCache?.urls || {};
+  const pubSet = (urls.public && Object.keys(urls.public).length) ? urls.public : null;
+  const lanSet = (urls.lan && Object.keys(urls.lan).length) ? urls.lan : null;
+  const isWAN = radioShareActiveTab === "wan";
+  const set = isWAN ? (pubSet || {}) : (lanSet || {});
+  const rem = remoteStatusCache?.remoteConfig || {};
   const playerURL = set.radioPlayer || "";
   const streamURLStr = set.radioStream || "";
   const m3uURL = set.radioM3U || "";
+  const rotateKey = (isWAN && rem.radioDJURLAccess === "token") ? "radio" : "";
+
+  const tabBtnStyle = (active, accent) =>
+    `padding:5px 12px;border-radius:6px;font-size:11.5px;font-weight:800;letter-spacing:.4px;cursor:pointer;border:1px solid ${active ? accent : "var(--border)"};background:${active ? "rgba(0,229,255,0.14)" : "var(--surface-2)"};color:${active ? "var(--text)" : "var(--text-3)"};`;
+
   const body = document.getElementById("modalBody");
   body.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
       <div>
         <div class="card-title" style="margin-bottom:3px;color:var(--amber);">URL-ONLY RADIO DJ STREAMING PLAYER</div>
-        <h2 style="margin:0;">Share Live AI Radio DJ ${isPub ? "· Cloudflare HTTPS" : "· LAN"}</h2>
+        <h2 style="margin:0;">Share Live AI Radio DJ · ${isWAN ? "WAN / Remote" : "LAN"}</h2>
       </div>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <div style="display:inline-flex;gap:4px;padding:3px;background:rgba(0,0,0,0.28);border:1px solid var(--border);border-radius:8px;">
+          <button type="button" style="${tabBtnStyle(!isWAN, "var(--mint)")}" onclick="switchRadioShareTab('lan')">LAN (Local)</button>
+          <button type="button" style="${tabBtnStyle(isWAN, "var(--cyan)")}" onclick="switchRadioShareTab('wan')">WAN / WLAN (Remote)${pubSet ? "" : " · Off"}</button>
+        </div>
         <button class="btn btn-dim btn-sm" onclick="closeModal();switchTab('settings')">Remote Settings</button>
         <button class="btn btn-dim btn-sm" onclick="closeModal()">Close</button>
       </div>
@@ -5518,16 +5752,72 @@ async function openRadioShareModal() {
         <img src="/api/party/qr.png?url=${encodeURIComponent(playerURL)}" alt="Radio QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:6px;flex-shrink:0;" />
         <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
           <div style="font-size:12.5px;color:var(--text-2);line-height:1.45;">
-            Anyone with this URL gets a clean, zero-login <strong>Live AI Radio DJ Streaming Player</strong> with synchronized artwork, teleprompter, lock-screen controls &amp; auto-reconnect — with no admin or library access.
+            ${isWAN
+              ? `<strong>WAN / Remote URLs</strong> work anywhere over the internet (cellular, car, remote Wi-Fi) via your public HTTPS domain.`
+              : `<strong>LAN URLs</strong> connect directly over your local home network (zero internet round-trip — ideal for Sonos, WiiM, VLC, and local devices).`}
           </div>
-          ${renderUnifiedURLRow("Web Radio DJ Player (Browser / Phone / Car)", "var(--amber)", playerURL, "radio")}
+          ${renderUnifiedURLRow("Web Radio DJ Player (Browser / Phone / Car)", "var(--amber)", playerURL, rotateKey)}
           ${renderUnifiedURLRow("Direct MP3 Stream (VLC / Sonos / WiiM / Radio Apps)", "var(--cyan)", streamURLStr)}
           ${renderUnifiedURLRow("Playlist File (.M3U)", "var(--mint)", m3uURL)}
         </div>
       </div>
-    ` : `<div class="mono" style="color:var(--amber);">Radio DJ URL access is currently disabled in Settings → Remote Access.</div>`}
+    ` : (isWAN && !pubSet
+      ? `<div style="padding:14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);display:flex;flex-direction:column;gap:8px;">
+           <div class="mono" style="color:var(--amber);">No WAN / Remote public domain is active yet.</div>
+           <div style="font-size:12px;color:var(--text-2);">Configure Cloudflare Tunnel or set a Public Domain in <strong>Settings → Remote Access</strong> to get external HTTPS URLs, or switch to the <strong>LAN (Local)</strong> tab.</div>
+           <div style="display:flex;gap:8px;">
+             <button class="btn btn-mint btn-sm" onclick="switchRadioShareTab('lan')">Show LAN URLs</button>
+             <button class="btn btn-dim btn-sm" onclick="closeModal();switchTab('settings')">Open Remote Settings</button>
+           </div>
+         </div>`
+      : `<div class="mono" style="color:var(--amber);">Radio DJ remote URL access is currently disabled in Settings → Remote Access. Switch to the <strong>LAN</strong> tab for local network links or enable Radio DJ URL access in Remote Settings.</div>`)}
   `;
-  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function switchRemoteUnifiedTab(tab) {
+  remoteUnifiedActiveTab = (tab === "lan") ? "lan" : "wan";
+  renderUnifiedURLsPanel();
+}
+
+function renderUnifiedURLsPanel() {
+  const uWrap = document.getElementById("cfUnifiedURLs");
+  if (!uWrap || !remoteStatusCache) return;
+  const d = remoteStatusCache;
+  const urls = d.urls || {};
+  const hasPub = !!(urls.public && Object.keys(urls.public).length);
+  if (!remoteUnifiedActiveTab) {
+    remoteUnifiedActiveTab = hasPub ? "wan" : "lan";
+  }
+  const isWAN = remoteUnifiedActiveTab === "wan";
+  const set = isWAN ? (urls.public || {}) : (urls.lan || {});
+  const rem = d.remoteConfig || {};
+
+  const tabBtnStyle = (active, accent) =>
+    `padding:4px 11px;border-radius:6px;font-size:11px;font-weight:800;letter-spacing:.35px;cursor:pointer;border:1px solid ${active ? accent : "var(--border)"};background:${active ? "rgba(0,229,255,0.14)" : "var(--surface-2)"};color:${active ? "var(--text)" : "var(--text-3)"};`;
+
+  const rows = [];
+  rows.push(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+      <div style="display:inline-flex;gap:4px;padding:3px;background:rgba(0,0,0,0.28);border:1px solid var(--border);border-radius:8px;">
+        <button type="button" style="${tabBtnStyle(!isWAN, "var(--mint)")}" onclick="switchRemoteUnifiedTab('lan')">LAN (Local)</button>
+        <button type="button" style="${tabBtnStyle(isWAN, "var(--cyan)")}" onclick="switchRemoteUnifiedTab('wan')">WAN / WLAN (Remote)${hasPub ? "" : " · Off"}</button>
+      </div>
+      <span class="mono" style="font-size:10.5px;color:var(--text-3);">${isWAN ? esc(urls.publicBaseURL || "Not configured") : esc(urls.lanBaseURL || "")}</span>
+    </div>
+  `);
+  if (isWAN && !hasPub) {
+    rows.push(`<div class="mono" style="font-size:11px;color:var(--amber);">Enable Cloudflare Tunnel (or set your Public Domain above) to generate external WAN HTTPS URLs, or switch to the LAN tab.</div>`);
+  } else {
+    if (set.login) rows.push(renderUnifiedURLRow("User-Based Login URL (Full App / Admin)", "var(--mint)", set.login));
+    if (set.player) rows.push(renderUnifiedURLRow(`Player via URL (${isWAN ? (rem.playerURLAccess === "token" ? "URL-Only Secret Link" : rem.playerURLAccess) : "LAN Direct"})`, "var(--cyan)", set.player, (isWAN && rem.playerURLAccess === "token") ? "player" : ""));
+    if (set.radioPlayer) {
+      rows.push(renderUnifiedURLRow(`Radio DJ Streaming Player (${isWAN ? (rem.radioDJURLAccess === "token" ? "URL-Only Secret Link" : rem.radioDJURLAccess) : "LAN Direct"})`, "var(--amber)", set.radioPlayer, (isWAN && rem.radioDJURLAccess === "token") ? "radio" : ""));
+      rows.push(renderUnifiedURLRow("Radio DJ Direct MP3 Stream (VLC · Sonos · Car)", "var(--amber)", set.radioStream));
+      if (set.radioM3U) rows.push(renderUnifiedURLRow("Radio DJ Playlist (.M3U)", "var(--mint)", set.radioM3U));
+    }
+    if (set.party) rows.push(renderUnifiedURLRow(`Public Party Mode (${isWAN ? (rem.publicPartyAccess === "token" ? "URL-Only Secret Link" : rem.publicPartyAccess) : "LAN Direct"})`, "var(--magenta)", set.party, (isWAN && rem.publicPartyAccess === "token") ? "party" : ""));
+  }
+  uWrap.innerHTML = rows.join("");
 }
 
 async function rotateRemoteToken(target) {
@@ -5540,6 +5830,9 @@ async function rotateRemoteToken(target) {
   if (res.ok) {
     showToast(`Rotated ${target} secret URL token`);
     await refreshRemoteStatus();
+    if (!document.getElementById("modalBackdrop")?.classList.contains("hidden") && target === "radio") {
+      renderRadioShareModal();
+    }
   } else {
     showToast("Failed to rotate token");
   }
@@ -5673,26 +5966,8 @@ async function refreshRemoteStatus() {
       cfLine.innerHTML = parts.join(" ");
     }
 
-    // Unified Single-Domain URLs Panel
-    const uWrap = document.getElementById("cfUnifiedURLs");
-    if (uWrap) {
-      const urls = d.urls || {};
-      const hasPub = !!(urls.public && Object.keys(urls.public).length);
-      const set = hasPub ? urls.public : (urls.lan || {});
-      const rem = d.remoteConfig || {};
-      const rows = [];
-      if (!hasPub) {
-        rows.push(`<div class="mono" style="font-size:11px;color:var(--amber);">Showing LAN preview URLs — enable Cloudflare Tunnel (or set your Public Domain) to switch all URLs to your single HTTPS domain.</div>`);
-      }
-      if (set.login) rows.push(renderUnifiedURLRow("User-Based Login URL (Full App / Admin)", "var(--mint)", set.login));
-      if (set.player) rows.push(renderUnifiedURLRow(`Player via URL (${rem.playerURLAccess === "token" ? "URL-Only Secret Link" : rem.playerURLAccess})`, "var(--cyan)", set.player, rem.playerURLAccess === "token" ? "player" : ""));
-      if (set.radioPlayer) {
-        rows.push(renderUnifiedURLRow(`Radio DJ Streaming Player (${rem.radioDJURLAccess === "token" ? "URL-Only Secret Link" : rem.radioDJURLAccess})`, "var(--amber)", set.radioPlayer, rem.radioDJURLAccess === "token" ? "radio" : ""));
-        rows.push(renderUnifiedURLRow("Radio DJ Direct MP3 Stream (VLC · Sonos · Car)", "var(--amber)", set.radioStream));
-      }
-      if (set.party) rows.push(renderUnifiedURLRow(`Public Party Mode (${rem.publicPartyAccess === "token" ? "URL-Only Secret Link" : rem.publicPartyAccess})`, "var(--magenta)", set.party, rem.publicPartyAccess === "token" ? "party" : ""));
-      uWrap.innerHTML = rows.join("");
-    }
+    // Unified Single-Domain URLs Panel (with LAN & WAN/Remote tabs)
+    renderUnifiedURLsPanel();
 
     // UPnP / NAT-PMP status
     const up = d.upnp || {};
@@ -5991,6 +6266,8 @@ async function restorePersistentState() {
     advEra = saved.advEra || "";
     advGenre = saved.advGenre || "";
     advTag = saved.advTag || "";
+    advNationality = saved.advNationality || "";
+    advAudience = saved.advAudience || "";
     advBPMMin = saved.advBPMMin || "";
     advBPMMax = saved.advBPMMax || "";
     document.getElementById("advSearchPanel").classList.toggle("hidden", !advOpen);

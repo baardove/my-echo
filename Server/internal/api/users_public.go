@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -241,6 +242,24 @@ func (s *Server) handleRemoteRotateToken(w http.ResponseWriter, r *http.Request)
 
 // --- Single-Domain URL Computation ---
 
+func isLikelyPublicHostname(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
+	}
+	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+		h = hostOnly
+	}
+	h = strings.Trim(strings.ToLower(h), "[]")
+	if h == "" || h == "localhost" || net.ParseIP(h) != nil {
+		return false
+	}
+	if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".home.arpa") {
+		return false
+	}
+	return strings.Contains(h, ".")
+}
+
 func (s *Server) activePublicBaseURL(r *http.Request) string {
 	if s.tunnel != nil {
 		if u := strings.TrimRight(strings.TrimSpace(s.tunnel.ActiveBaseURL()), "/"); u != "" {
@@ -250,10 +269,10 @@ func (s *Server) activePublicBaseURL(r *http.Request) string {
 	if u := s.cfg.Remote.NormalizedPublicBaseURL(); u != "" {
 		return u
 	}
-	// If accessed over a remote domain directly (e.g. external Cloudflare Tunnel), infer origin from request
-	if r != nil && !auth.IsLANRequest(r) && strings.TrimSpace(r.Host) != "" {
+	// If accessed over a remote domain directly (e.g. external Cloudflare Tunnel or split-DNS reverse proxy), infer origin from request
+	if r != nil && strings.TrimSpace(r.Host) != "" && (!auth.IsLANRequest(r) || isLikelyPublicHostname(r.Host)) {
 		scheme := "https"
-		if !auth.IsHTTPSRequest(r) {
+		if !auth.IsHTTPSRequest(r) && !isLikelyPublicHostname(r.Host) {
 			scheme = "http"
 		}
 		return scheme + "://" + strings.TrimSpace(r.Host)
@@ -279,7 +298,7 @@ func (s *Server) buildRemoteURLs(r *http.Request) map[string]any {
 	lanBase := fmt.Sprintf("http://%s:%d", s.cfg.EffectiveAdvertiseHost(), s.cfg.APIPort)
 	pubBase := s.activePublicBaseURL(r)
 
-	buildSet := func(base string) map[string]string {
+	buildSet := func(base string, isLAN bool) map[string]string {
 		if base == "" {
 			return map[string]string{}
 		}
@@ -292,9 +311,17 @@ func (s *Server) buildRemoteURLs(r *http.Request) map[string]any {
 		case config.RemoteAccessPublic:
 			out["player"] = base + "/player"
 		case config.RemoteAccessToken:
-			out["player"] = base + "/player/" + url.PathEscape(s.cfg.Remote.PlayerShareToken)
+			if isLAN {
+				out["player"] = base + "/player"
+			} else {
+				out["player"] = base + "/player/" + url.PathEscape(s.cfg.Remote.PlayerShareToken)
+			}
 		case config.RemoteAccessLogin:
 			out["player"] = base + "/player"
+		default:
+			if isLAN {
+				out["player"] = base + "/player"
+			}
 		}
 		switch s.cfg.Remote.RadioDJURLAccess {
 		case config.RemoteAccessPublic:
@@ -302,22 +329,42 @@ func (s *Server) buildRemoteURLs(r *http.Request) map[string]any {
 			out["radioStream"] = base + "/stream/dj.mp3"
 			out["radioM3U"] = base + "/stream/dj.m3u"
 		case config.RemoteAccessToken:
-			tok := url.PathEscape(s.cfg.Remote.RadioDJShareToken)
-			out["radioPlayer"] = base + "/radio/" + tok
-			out["radioStream"] = base + "/stream/dj/" + tok + ".mp3"
-			out["radioM3U"] = base + "/stream/dj/" + tok + ".m3u"
+			if isLAN {
+				out["radioPlayer"] = base + "/radio"
+				out["radioStream"] = base + "/stream/dj.mp3"
+				out["radioM3U"] = base + "/stream/dj.m3u"
+			} else {
+				tok := url.PathEscape(s.cfg.Remote.RadioDJShareToken)
+				out["radioPlayer"] = base + "/radio/" + tok
+				out["radioStream"] = base + "/stream/dj/" + tok + ".mp3"
+				out["radioM3U"] = base + "/stream/dj/" + tok + ".m3u"
+			}
 		case config.RemoteAccessLogin:
 			out["radioPlayer"] = base + "/radio"
 			out["radioStream"] = base + "/stream/dj.mp3"
 			out["radioM3U"] = base + "/stream/dj.m3u"
+		default:
+			if isLAN {
+				out["radioPlayer"] = base + "/radio"
+				out["radioStream"] = base + "/stream/dj.mp3"
+				out["radioM3U"] = base + "/stream/dj.m3u"
+			}
 		}
 		switch s.cfg.Remote.PublicPartyAccess {
 		case config.RemoteAccessPublic:
 			out["party"] = base + "/party"
 		case config.RemoteAccessToken:
-			out["party"] = base + "/party/" + url.PathEscape(s.cfg.Remote.PartyShareToken)
+			if isLAN {
+				out["party"] = base + "/party"
+			} else {
+				out["party"] = base + "/party/" + url.PathEscape(s.cfg.Remote.PartyShareToken)
+			}
 		case config.RemoteAccessLogin:
 			out["party"] = base + "/party"
+		default:
+			if isLAN {
+				out["party"] = base + "/party"
+			}
 		}
 		return out
 	}
@@ -325,8 +372,8 @@ func (s *Server) buildRemoteURLs(r *http.Request) map[string]any {
 	return map[string]any{
 		"publicBaseURL": pubBase,
 		"lanBaseURL":    lanBase,
-		"public":        buildSet(pubBase),
-		"lan":           buildSet(lanBase),
+		"public":        buildSet(pubBase, false),
+		"lan":           buildSet(lanBase, true),
 	}
 }
 
