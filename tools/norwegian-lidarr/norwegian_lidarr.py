@@ -40,6 +40,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -48,8 +49,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 APP_NAME = "Norwegian Artists → Lidarr"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 USER_AGENT = f"EchoNorwegianLidarr/{APP_VERSION} (https://github.com/baardove/my-echo)"
+
+AI_DEFAULT_MODELS: Dict[str, str] = {
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o-mini",
+    "ollama": "llama3.2",
+}
 
 GENRE_TAG_MAP: Dict[str, List[str]] = {
     "rock": ["rock", "norwegian rock", "alternative rock", "indie rock", "hard rock"],
@@ -529,6 +536,21 @@ class AppStore:
         self.state: Dict[str, Any] = self._load_state()
 
     def _default_config(self) -> Dict[str, Any]:
+        env_provider = (os.environ.get("AI_PROVIDER") or "").strip().lower()
+        if env_provider not in ("gemini", "openai", "ollama"):
+            if os.environ.get("OPENAI_API_KEY") and not os.environ.get("GEMINI_API_KEY"):
+                env_provider = "openai"
+            else:
+                env_provider = "gemini"
+        env_ai_key = (
+            os.environ.get("AI_API_KEY")
+            or (os.environ.get("OPENAI_API_KEY") if env_provider == "openai" else os.environ.get("GEMINI_API_KEY"))
+            or os.environ.get("GEMINI_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+        ).strip()
+        env_ai_model = (os.environ.get("AI_MODEL") or AI_DEFAULT_MODELS.get(env_provider, "gemini-2.5-flash")).strip()
+        env_ai_base = normalize_url(os.environ.get("AI_BASE_URL", ""))
         return {
             "lidarrUrl": normalize_url(os.environ.get("LIDARR_URL", "")),
             "lidarrApiKey": os.environ.get("LIDARR_API_KEY", "").strip(),
@@ -541,6 +563,10 @@ class AppStore:
             "echoServerUrl": normalize_url(os.environ.get("ECHO_SERVER_URL", "")),
             "echoServerPin": os.environ.get("ECHO_SERVER_PIN", "").strip(),
             "autoNudgeEcho": True,
+            "aiProvider": env_provider,
+            "aiModel": env_ai_model,
+            "aiApiKey": env_ai_key,
+            "aiBaseUrl": env_ai_base,
         }
 
     def _load_config(self) -> Dict[str, Any]:
@@ -595,6 +621,11 @@ class AppStore:
     def get_public_config(self) -> Dict[str, Any]:
         with self._lock:
             c = dict(self.config)
+            provider = str(c.get("aiProvider") or "gemini").lower()
+            if provider not in ("gemini", "openai", "ollama"):
+                provider = "gemini"
+            has_ai_key = bool(c.get("aiApiKey"))
+            ai_configured = (provider == "ollama") or has_ai_key
             return {
                 "lidarrUrl": c.get("lidarrUrl", ""),
                 "hasLidarrApiKey": bool(c.get("lidarrApiKey")),
@@ -609,6 +640,12 @@ class AppStore:
                 "hasEchoServerPin": bool(c.get("echoServerPin")),
                 "echoServerPinMask": mask_secret(c.get("echoServerPin", "")),
                 "autoNudgeEcho": bool(c.get("autoNudgeEcho", True)),
+                "aiProvider": provider,
+                "aiModel": c.get("aiModel") or AI_DEFAULT_MODELS.get(provider, "gemini-2.5-flash"),
+                "hasAiApiKey": has_ai_key,
+                "aiApiKeyMask": mask_secret(c.get("aiApiKey", "")),
+                "aiBaseUrl": c.get("aiBaseUrl", ""),
+                "aiConfigured": ai_configured,
                 "configured": bool(c.get("lidarrUrl") and c.get("lidarrApiKey")),
                 "dataDir": str(self.data_dir),
             }
@@ -649,6 +686,20 @@ class AppStore:
                 self.config["echoServerPin"] = ""
             if "autoNudgeEcho" in updates:
                 self.config["autoNudgeEcho"] = bool(updates["autoNudgeEcho"])
+            if "aiProvider" in updates:
+                p = str(updates["aiProvider"] or "gemini").strip().lower()
+                if p in ("gemini", "openai", "ollama"):
+                    self.config["aiProvider"] = p
+            if "aiModel" in updates:
+                m = str(updates["aiModel"] or "").strip()
+                if m:
+                    self.config["aiModel"] = m
+            if updates.get("aiApiKey"):
+                self.config["aiApiKey"] = str(updates["aiApiKey"]).strip()
+            if updates.get("clearAiApiKey"):
+                self.config["aiApiKey"] = ""
+            if "aiBaseUrl" in updates:
+                self.config["aiBaseUrl"] = normalize_url(str(updates["aiBaseUrl"] or ""))
             self.save_config()
             return self.get_public_config()
 
@@ -756,16 +807,558 @@ def nudge_echo_server(
         return {"ok": False, "error": f"Unable to reach Echo Server: {exc.reason}"}
 
 
-class NorwegianLidarrService:
-    """Core application service coordinating MusicBrainz, Lidarr, and Echo Server."""
+class AIDiscoveryError(Exception):
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
 
-    def __init__(self, store: AppStore, mb_client: Optional[MusicBrainzClient] = None):
+
+def _extract_json_payload(raw_text: str) -> Any:
+    """Extract JSON array or object from raw LLM output (handles markdown fences & prose wrappers)."""
+    text = (raw_text or "").strip()
+    if not text:
+        raise AIDiscoveryError("AI model returned an empty response.", 502)
+
+    # Strip ```json ... ``` fences if present
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # Fallback: locate the outermost JSON array or object
+    for open_ch, close_ch in (("[", "]"), ("{", "}")):
+        start = text.find(open_ch)
+        end = text.rfind(close_ch)
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                continue
+
+    raise AIDiscoveryError(f"Could not parse JSON artist list from AI response: {text[:220]}", 502)
+
+
+def parse_ai_artist_suggestions(raw_text: str, max_items: int = 50) -> List[Dict[str, str]]:
+    parsed = _extract_json_payload(raw_text)
+    if isinstance(parsed, dict):
+        items = parsed.get("artists") or parsed.get("results") or parsed.get("suggestions") or []
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise AIDiscoveryError("AI model did not return a JSON list of artists.", 502)
+
+    if not isinstance(items, list):
+        raise AIDiscoveryError("AI response 'artists' field is not a list.", 502)
+
+    out: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for entry in items:
+        if isinstance(entry, str):
+            name = entry.strip()
+            obj: Dict[str, str] = {"name": name, "origin": "Norway", "genre": "", "era": "", "audience": "", "reason": ""}
+        elif isinstance(entry, dict):
+            name = str(entry.get("name") or entry.get("artist") or entry.get("artistName") or "").strip()
+            obj = {
+                "name": name,
+                "origin": str(entry.get("origin") or entry.get("city") or "Norway").strip() or "Norway",
+                "genre": str(entry.get("genre") or "").strip(),
+                "era": str(entry.get("era") or entry.get("years") or "").strip(),
+                "audience": str(entry.get("audience") or "").strip(),
+                "reason": str(entry.get("reason") or entry.get("why") or entry.get("note") or "").strip(),
+            }
+        else:
+            continue
+
+        key = normalize_match_key(obj["name"])
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(obj)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+class AIDiscoveryClient:
+    """Zero-dependency LLM client supporting Gemini, OpenAI/OpenAI-compatible APIs, and local Ollama."""
+
+    def __init__(self, timeout: float = 65.0):
+        self.timeout = timeout
+
+    @staticmethod
+    def _post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None, timeout: float = 65.0) -> Dict[str, Any]:
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        }
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=req_headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            msg = body[:300]
+            try:
+                err_obj = json.loads(body)
+                if isinstance(err_obj, dict):
+                    err_inner = err_obj.get("error")
+                    if isinstance(err_inner, dict) and err_inner.get("message"):
+                        msg = str(err_inner["message"])
+                    elif isinstance(err_inner, str):
+                        msg = err_inner
+                    elif err_obj.get("message"):
+                        msg = str(err_obj["message"])
+            except Exception:
+                pass
+            raise AIDiscoveryError(f"AI API HTTP {exc.code}: {msg}", exc.code)
+        except urllib.error.URLError as exc:
+            raise AIDiscoveryError(f"Cannot reach AI endpoint ({url}): {exc.reason}", 502)
+
+    def _call_chat(
+        self,
+        *,
+        provider: str,
+        model: str,
+        api_key: str,
+        base_url: str,
+        system_prompt: str,
+        user_prompt: str,
+        expect_json: bool = True,
+    ) -> str:
+        prov = (provider or "gemini").strip().lower()
+        mdl = (model or AI_DEFAULT_MODELS.get(prov, "gemini-2.5-flash")).strip()
+        key = (api_key or "").strip()
+        base = normalize_url(base_url)
+
+        if prov == "gemini":
+            if not key:
+                raise AIDiscoveryError("Gemini API Key is not configured yet. Add it in ⚙ Settings → AI Discovery Model.")
+            api_base = base or "https://generativelanguage.googleapis.com/v1beta"
+            if "/models/" in api_base:
+                url = f"{api_base}?key={urllib.parse.quote(key)}"
+            else:
+                url = f"{api_base}/models/{urllib.parse.quote(mdl)}:generateContent?key={urllib.parse.quote(key)}"
+            gen_cfg: Dict[str, Any] = {"temperature": 0.4, "maxOutputTokens": 4096}
+            if expect_json:
+                gen_cfg["responseMimeType"] = "application/json"
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
+            data = self._post_json(url, payload, timeout=self.timeout)
+            cands = data.get("candidates") or []
+            if not cands:
+                raise AIDiscoveryError("Gemini returned no candidates.", 502)
+            parts = ((cands[0].get("content") or {}).get("parts") or [])
+            texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+            return "\n".join(texts).strip()
+
+        if prov == "openai":
+            if not key and not base:
+                raise AIDiscoveryError("OpenAI API Key is not configured yet. Add it in ⚙ Settings → AI Discovery Model.")
+            api_base = base or "https://api.openai.com/v1"
+            if not api_base.endswith("/chat/completions"):
+                url = f"{api_base}/chat/completions"
+            else:
+                url = api_base
+            headers: Dict[str, str] = {}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            payload = {
+                "model": mdl,
+                "temperature": 0.4,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if expect_json and "openai.com" in url:
+                payload["response_format"] = {"type": "json_object"}
+            data = self._post_json(url, payload, headers=headers, timeout=self.timeout)
+            choices = data.get("choices") or []
+            if not choices:
+                raise AIDiscoveryError("OpenAI-compatible endpoint returned no choices.", 502)
+            msg = choices[0].get("message") or {}
+            return str(msg.get("content") or "").strip()
+
+        if prov == "ollama":
+            api_base = base or "http://127.0.0.1:11434"
+            url = f"{api_base}/api/chat" if not api_base.endswith("/api/chat") else api_base
+            payload = {
+                "model": mdl,
+                "stream": False,
+                "options": {"temperature": 0.4},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if expect_json:
+                payload["format"] = "json"
+            data = self._post_json(url, payload, timeout=self.timeout)
+            msg = data.get("message") or {}
+            return str(msg.get("content") or "").strip()
+
+        raise AIDiscoveryError(f"Unsupported AI provider: {prov}")
+
+    def test_connection(self, provider: str, model: str, api_key: str, base_url: str) -> Dict[str, Any]:
+        prov = (provider or "gemini").strip().lower()
+        mdl = (model or AI_DEFAULT_MODELS.get(prov, "gemini-2.5-flash")).strip()
+        reply = self._call_chat(
+            provider=prov,
+            model=mdl,
+            api_key=api_key,
+            base_url=base_url,
+            system_prompt="Reply with JSON: {\"ok\": true, \"sample\": \"a-ha\"}",
+            user_prompt="Ping test for Norwegian music discovery.",
+            expect_json=True,
+        )
+        return {
+            "ok": True,
+            "provider": prov,
+            "model": mdl,
+            "reply": reply[:140],
+        }
+
+    def suggest_norwegian_artists(
+        self,
+        *,
+        provider: str,
+        model: str,
+        api_key: str,
+        base_url: str,
+        criteria: str,
+        count: int = 15,
+        audience_focus: str = "any",
+        existing_names: Optional[List[str]] = None,
+        exclude_existing: bool = True,
+    ) -> List[Dict[str, str]]:
+        target_count = max(3, min(40, int(count)))
+        # Request slightly more when filtering against existing library so we still hit target_count
+        ask_count = min(45, target_count + (5 if exclude_existing and existing_names else 0))
+
+        aud_rule = ""
+        if audience_focus == "norwegian":
+            aud_rule = (
+                "AUDIENCE REQUIREMENT: Prioritize Norwegian artists whose primary listener audience is NORWEGIAN "
+                "(domestic Norwegian fans, e.g. Vamp, DumDum Boys, Åge Aleksandersen, deLillos, Hellbillies, Karpe, CC Cowboys, Di Derre, Postgirobygget, Odd Nordstoga). "
+                "AVOID global/international crossover acts whose main audience is worldwide (like Alan Walker, Kygo, a-ha, Aurora, Girl in Red) unless explicitly requested."
+            )
+        elif audience_focus == "international":
+            aud_rule = (
+                "AUDIENCE REQUIREMENT: Prioritize Norwegian artists with a large INTERNATIONAL / global listener audience "
+                "(e.g. Alan Walker, Kygo, a-ha, Aurora, Röyksopp, Sigrid, Girl in Red, Susanne Sundfør, Wardruna, Dimmu Borgir)."
+            )
+        else:
+            aud_rule = (
+                "For each artist, label their primary listener audience accurately (e.g. 'Norwegian' for domestic acts like Vamp/DumDum Boys/Karpe, "
+                "or 'International' for globally listened Norwegian acts like Alan Walker/Kygo/a-ha)."
+            )
+
+        existing_block = ""
+        if exclude_existing and existing_names:
+            sample = sorted(set(n.strip() for n in existing_names if n and n.strip()))[:250]
+            if sample:
+                existing_block = (
+                    "\n\nARTISTS ALREADY IN USER'S LIDARR LIBRARY (DO NOT SUGGEST ANY OF THESE):\n"
+                    + ", ".join(sample)
+                )
+
+        system_prompt = (
+            "You are an expert curator of Norwegian music for a Lidarr music library. "
+            "Your job is to recommend REAL, verified Norwegian musical artists or bands that match the user's criteria "
+            "and exist in MusicBrainz/Lidarr. Never invent fake artists. "
+            "Use each artist's official MusicBrainz spelling (including Norwegian characters æ, ø, å). "
+            f"{aud_rule}\n"
+            "Return ONLY valid JSON of the form:\n"
+            '{"artists": [{"name": "Artist Name", "origin": "City, Norway", "genre": "Primary Genre", '
+            '"era": "e.g. 1990s-present", "audience": "Norwegian or International", '
+            '"reason": "One concise sentence explaining why they match the criteria"}]}'
+        )
+        user_prompt = (
+            f"Find {ask_count} real Norwegian artists/bands matching these criteria:\n"
+            f"{criteria.strip() or 'Essential Norwegian artists across classic and modern genres'}"
+            f"{existing_block}\n\n"
+            "Return strictly valid JSON with the 'artists' array."
+        )
+
+        raw = self._call_chat(
+            provider=provider,
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            expect_json=True,
+        )
+        suggestions = parse_ai_artist_suggestions(raw, max_items=ask_count)
+        if exclude_existing and existing_names:
+            existing_keys = {normalize_match_key(n) for n in existing_names if n}
+            suggestions = [s for s in suggestions if normalize_match_key(s["name"]) not in existing_keys]
+        return suggestions[:target_count]
+
+
+WIKIPEDIA_DISAMBIG_RE = re.compile(
+    r"\s*\((?:band|musikkgruppe|sanger|sangere|sanggruppe|musiker|artist|rapper|gruppe|duo|trio|popgruppe|rockeband|rockegruppe|danseband|visesanger|norsk\s+[^)]+)\)\s*$",
+    re.IGNORECASE,
+)
+SPOTIFY_PLAYLIST_RE = re.compile(
+    r"(?:open\.spotify\.com/(?:embed/)?playlist/|spotify:playlist:)([A-Za-z0-9]{10,40})"
+)
+
+
+def normalize_wikipedia_category(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if "wikipedia.org/wiki/" in s:
+        s = s.split("wikipedia.org/wiki/", 1)[1]
+        s = s.split("#", 1)[0].split("?", 1)[0]
+    s = urllib.parse.unquote(s).replace("_", " ").strip()
+    if not s:
+        return ""
+    if not s.lower().startswith(("kategori:", "category:")):
+        s = "Kategori:" + s
+    return s
+
+
+def clean_wikipedia_artist_title(title: str) -> Optional[str]:
+    t = (title or "").strip()
+    if not t:
+        return None
+    low = t.lower()
+    if low.startswith(("liste over ", "kategori:", "category:", "portal:", "mal:", "wikipedia:")):
+        return None
+    cleaned = WIKIPEDIA_DISAMBIG_RE.sub("", t).strip()
+    # Also strip generic trailing parenthetical like "(musikk)" or "(NO)"
+    cleaned = re.sub(r"\s*\((?:musikk|norge|norway)\)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned or None
+
+
+def extract_spotify_playlist_id(raw: str) -> Optional[str]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = SPOTIFY_PLAYLIST_RE.search(s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[A-Za-z0-9]{16,32}", s):
+        return s
+    return None
+
+
+class NorwegianWikipediaClient:
+    """Zero-dependency Norwegian Wikipedia MediaWiki API client for music category crawling."""
+
+    def __init__(self, api_url: str = "https://no.wikipedia.org/w/api.php", timeout: float = 15.0):
+        self.api_url = api_url
+        self.timeout = timeout
+
+    def _query_members(self, cmtitle: str, cmtype: str = "page", limit: int = 500, cmcontinue: str = "") -> Dict[str, Any]:
+        params = {
+            "action": "query",
+            "list": "categorymembers",
+            "cmtitle": cmtitle,
+            "cmtype": cmtype,
+            "cmlimit": str(max(1, min(500, limit))),
+            "format": "json",
+        }
+        if cmcontinue:
+            params["cmcontinue"] = cmcontinue
+        url = f"{self.api_url}?{urllib.parse.urlencode(params)}"
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            raise AIDiscoveryError(f"Wikipedia API HTTP {exc.code}: {exc.reason}", exc.code)
+        except urllib.error.URLError as exc:
+            raise AIDiscoveryError(f"Unable to reach no.wikipedia.org: {exc.reason}", 502)
+
+    def fetch_category_artists(
+        self,
+        categories: List[str],
+        *,
+        include_subcats: bool = False,
+        name_filter: str = "",
+        max_artists: int = 100,
+    ) -> List[Dict[str, str]]:
+        queue: List[Tuple[str, int]] = []
+        visited_cats: set[str] = set()
+        for raw_cat in categories:
+            norm = normalize_wikipedia_category(raw_cat)
+            if norm and norm.lower() not in visited_cats:
+                visited_cats.add(norm.lower())
+                queue.append((norm, 0))
+
+        filt = (name_filter or "").strip().lower()
+        out: List[Dict[str, str]] = []
+        seen_names: set[str] = set()
+        cap = max(1, min(500, int(max_artists)))
+
+        while queue and len(out) < cap:
+            cat_title, depth = queue.pop(0)
+            cmtype = "page|subcat" if (include_subcats and depth == 0) else "page"
+            cmcontinue = ""
+            pages_fetched = 0
+            while len(out) < cap and pages_fetched < 6:
+                pages_fetched += 1
+                data = self._query_members(cat_title, cmtype=cmtype, limit=250, cmcontinue=cmcontinue)
+                members = (data.get("query") or {}).get("categorymembers") or []
+                for m in members:
+                    ns = int(m.get("ns") or 0)
+                    title = str(m.get("title") or "").strip()
+                    if ns == 14 and include_subcats and depth == 0 and title:
+                        low_cat = title.lower()
+                        # Skip non-artist meta subcats like sangpedagoger/orkestre unless explicitly requested
+                        if low_cat not in visited_cats and len(visited_cats) < 25:
+                            visited_cats.add(low_cat)
+                            queue.append((title, depth + 1))
+                        continue
+                    if ns != 0:
+                        continue
+                    cleaned = clean_wikipedia_artist_title(title)
+                    if not cleaned:
+                        continue
+                    if filt and filt not in cleaned.lower():
+                        continue
+                    key = normalize_match_key(cleaned)
+                    if not key or key in seen_names:
+                        continue
+                    seen_names.add(key)
+                    cat_short = cat_title.replace("Kategori:", "").strip()
+                    out.append(
+                        {
+                            "name": cleaned,
+                            "origin": "Norway",
+                            "genre": cat_short,
+                            "era": "",
+                            "audience": "Norwegian",
+                            "reason": f"From no.wikipedia.org ({cat_short})",
+                        }
+                    )
+                    if len(out) >= cap:
+                        break
+                cmcontinue = str((data.get("continue") or {}).get("cmcontinue") or "")
+                if not cmcontinue:
+                    break
+        return out
+
+
+class SpotifyPlaylistArtistClient:
+    """Zero-auth Spotify public playlist artist extractor using Spotify's embed __NEXT_DATA__."""
+
+    def __init__(self, embed_base_url: str = "https://open.spotify.com/embed/playlist", timeout: float = 15.0):
+        self.embed_base_url = embed_base_url.rstrip("/")
+        self.timeout = timeout
+
+    def fetch_playlist_artists(self, playlist_url: str, max_artists: int = 150) -> Dict[str, Any]:
+        pid = extract_spotify_playlist_id(playlist_url)
+        if not pid:
+            raise AIDiscoveryError("Invalid Spotify playlist URL. Paste a link like https://open.spotify.com/playlist/...")
+        url = f"{self.embed_base_url}/{pid}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                html_text = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            raise AIDiscoveryError(f"Spotify playlist HTTP {exc.code}: {exc.reason}", exc.code)
+        except urllib.error.URLError as exc:
+            raise AIDiscoveryError(f"Unable to reach Spotify: {exc.reason}", 502)
+
+        m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', html_text, re.S)
+        if not m:
+            raise AIDiscoveryError("Could not read track list from Spotify playlist (make sure the playlist is public).", 502)
+        try:
+            data = json.loads(m.group(1))
+            entity = data["props"]["pageProps"]["state"]["data"]["entity"]
+        except Exception:
+            raise AIDiscoveryError("Unexpected Spotify embed payload structure.", 502)
+
+        playlist_name = str(entity.get("name") or entity.get("title") or f"Spotify Playlist {pid}").strip()
+        track_list = entity.get("trackList") or []
+        out: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        cap = max(1, min(300, int(max_artists)))
+
+        for tr in track_list:
+            subtitle = str(tr.get("subtitle") or "").strip()
+            title = str(tr.get("title") or "").strip()
+            if not subtitle:
+                continue
+            # Spotify embed separates multiple artists with ", " (preserves band names with "&" like "Pil & Bue")
+            for raw_artist in subtitle.split(","):
+                name = raw_artist.strip()
+                key = normalize_match_key(name)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                out.append(
+                    {
+                        "name": name,
+                        "origin": "Norway",
+                        "genre": "",
+                        "era": "",
+                        "audience": "",
+                        "reason": f'From Spotify "{playlist_name}"' + (f' (e.g. "{title}")' if title else ""),
+                    }
+                )
+                if len(out) >= cap:
+                    break
+            if len(out) >= cap:
+                break
+
+        return {
+            "playlistId": pid,
+            "playlistName": playlist_name,
+            "trackCount": len(track_list),
+            "artists": out,
+        }
+
+
+class NorwegianLidarrService:
+    """Core application service coordinating MusicBrainz, Lidarr, AI Discovery, Wikipedia, Spotify, and Echo Server."""
+
+    def __init__(
+        self,
+        store: AppStore,
+        mb_client: Optional[MusicBrainzClient] = None,
+        ai_client: Optional[AIDiscoveryClient] = None,
+        wiki_client: Optional[NorwegianWikipediaClient] = None,
+        spotify_client: Optional[SpotifyPlaylistArtistClient] = None,
+    ):
         self.store = store
         self.mb = mb_client or MusicBrainzClient()
+        self.ai = ai_client or AIDiscoveryClient()
+        self.wiki = wiki_client or NorwegianWikipediaClient()
+        self.spotify = spotify_client or SpotifyPlaylistArtistClient()
         self._artists_cache_lock = threading.Lock()
         self._artists_cache_ts = 0.0
         self._artists_cache: List[Dict[str, Any]] = []
         self._echo_nudges: List[Dict[str, Any]] = []
+        self._ai_jobs_lock = threading.Lock()
+        self._ai_jobs: Dict[str, Dict[str, Any]] = {}
 
     def _get_lidarr_artists_cached(self, max_age: float = 5.0) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         cfg = self.store.get_public_config()
@@ -1397,6 +1990,743 @@ class NorwegianLidarrService:
         out.sort(key=lambda a: a.get("releaseDate") or "", reverse=True)
         return out
 
+    # --- AI Model-Assisted Norwegian Artist Discovery & Auto-Search ---
+
+    def test_ai_model(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        ov = overrides or {}
+        cfg = self.store.config
+        provider = str(ov.get("aiProvider") or cfg.get("aiProvider") or "gemini").strip().lower()
+        model = str(ov.get("aiModel") or cfg.get("aiModel") or AI_DEFAULT_MODELS.get(provider, "gemini-2.5-flash")).strip()
+        api_key = str(ov.get("aiApiKey") or cfg.get("aiApiKey") or "").strip()
+        base_url = str(ov.get("aiBaseUrl") if "aiBaseUrl" in ov else (cfg.get("aiBaseUrl") or "")).strip()
+        return self.ai.test_connection(provider=provider, model=model, api_key=api_key, base_url=base_url)
+
+    def start_ai_discovery_job(
+        self,
+        *,
+        criteria: str,
+        count: int = 15,
+        audience_focus: str = "any",
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+    ) -> Dict[str, Any]:
+        cfg = self.store.config
+        provider = str(cfg.get("aiProvider") or "gemini").strip().lower()
+        model = str(cfg.get("aiModel") or AI_DEFAULT_MODELS.get(provider, "gemini-2.5-flash")).strip()
+        api_key = str(cfg.get("aiApiKey") or "").strip()
+        base_url = str(cfg.get("aiBaseUrl") or "").strip()
+
+        if provider != "ollama" and not api_key:
+            raise AIDiscoveryError(
+                f"Configure an AI API Key for {provider.upper()} in ⚙ Settings (or switch to local Ollama) before running AI Discovery."
+            )
+        if auto_add and not self.store.get_public_config()["configured"]:
+            raise LidarrAPIError(400, "Configure Lidarr URL and API Key in ⚙ Settings first to auto-add & start searches.")
+
+        job_id = uuid.uuid4().hex[:12]
+        job: Dict[str, Any] = {
+            "id": job_id,
+            "status": "running",
+            "phase": "asking_model",
+            "message": f"Asking {provider.capitalize()} ({model}) to find Norwegian artists matching your criteria…",
+            "criteria": criteria.strip(),
+            "provider": provider,
+            "model": model,
+            "audienceFocus": audience_focus,
+            "excludeExisting": bool(exclude_existing),
+            "autoAdd": bool(auto_add),
+            "totalSuggested": 0,
+            "resolvedCount": 0,
+            "addedCount": 0,
+            "alreadyInLidarrCount": 0,
+            "failedCount": 0,
+            "artists": [],
+            "unmatched": [],
+            "error": None,
+            "cancelRequested": False,
+            "startedAt": utc_now_iso(),
+            "finishedAt": None,
+        }
+        with self._ai_jobs_lock:
+            self._ai_jobs[job_id] = job
+            if len(self._ai_jobs) > 25:
+                oldest = next(iter(self._ai_jobs))
+                if oldest != job_id:
+                    self._ai_jobs.pop(oldest, None)
+
+        t = threading.Thread(
+            target=self._run_ai_discovery_job,
+            kwargs={
+                "job_id": job_id,
+                "provider": provider,
+                "model": model,
+                "api_key": api_key,
+                "base_url": base_url,
+                "criteria": criteria,
+                "count": max(3, min(40, int(count))),
+                "audience_focus": audience_focus,
+                "exclude_existing": bool(exclude_existing),
+                "auto_add": bool(auto_add),
+                "monitor_mode": monitor_mode,
+                "search_missing": bool(search_missing),
+            },
+            daemon=True,
+        )
+        t.start()
+        return self.get_ai_job(job_id) or job
+
+    def get_ai_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._ai_jobs_lock:
+            job = self._ai_jobs.get(job_id)
+            if not job:
+                return None
+            return {
+                **job,
+                "artists": [dict(a) for a in job["artists"]],
+                "unmatched": [dict(u) for u in job["unmatched"]],
+            }
+
+    def cancel_ai_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._ai_jobs_lock:
+            job = self._ai_jobs.get(job_id)
+            if not job:
+                return None
+            job["cancelRequested"] = True
+            if job["status"] == "running":
+                job["message"] = "Cancelling AI discovery job…"
+        return self.get_ai_job(job_id)
+
+    def _update_ai_job(self, job_id: str, **fields: Any) -> None:
+        with self._ai_jobs_lock:
+            job = self._ai_jobs.get(job_id)
+            if job is not None:
+                job.update(fields)
+
+    def _is_ai_job_cancelled(self, job_id: str) -> bool:
+        with self._ai_jobs_lock:
+            job = self._ai_jobs.get(job_id)
+            return bool(job and job.get("cancelRequested"))
+
+    def _resolve_ai_artist(
+        self,
+        suggestion: Dict[str, str],
+        by_mbid: Dict[str, Dict[str, Any]],
+        by_name: Dict[str, Dict[str, Any]],
+        tracked: Dict[str, Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        name = suggestion["name"]
+        norm_target = normalize_match_key(name)
+
+        # 1. Instant match if already in Lidarr
+        lidarr_hit = by_name.get(norm_target)
+        if lidarr_hit and lidarr_hit.get("foreignArtistId"):
+            mbid = str(lidarr_hit["foreignArtistId"]).strip().lower()
+            stats = lidarr_hit.get("statistics") or {}
+            tf = int(stats.get("trackFileCount") or 0)
+            tc = int(stats.get("trackCount") or stats.get("totalTrackCount") or 0)
+            pct = float(stats.get("percentOfTracks") or (100.0 * tf / tc if tc > 0 else 0.0))
+            return {
+                "mbid": mbid,
+                "name": lidarr_hit.get("artistName") or name,
+                "type": "",
+                "country": "NO",
+                "origin": suggestion.get("origin") or "Norway",
+                "disambiguation": "",
+                "years": suggestion.get("era") or "",
+                "tags": [t for t in [suggestion.get("genre")] if t],
+                "inLidarr": True,
+                "lidarrId": lidarr_hit.get("id"),
+                "monitored": bool(lidarr_hit.get("monitored")),
+                "albumCount": int(stats.get("albumCount") or 0),
+                "trackFileCount": tf,
+                "trackCount": tc,
+                "percentOfTracks": round(pct, 1),
+                "rootFolderPath": lidarr_hit.get("rootFolderPath") or "",
+                "isTracked": mbid in tracked,
+                "aiReason": suggestion.get("reason") or "",
+                "aiGenre": suggestion.get("genre") or "",
+                "aiEra": suggestion.get("era") or "",
+                "aiAudience": suggestion.get("audience") or "",
+                "addStatus": "already_in_lidarr",
+                "addMessage": "Already in Lidarr",
+            }
+
+        # 2. Resolve via MusicBrainz (strict Norway first, then relaxed fallback)
+        best: Optional[Dict[str, Any]] = None
+        for strict in (True, False):
+            try:
+                mb_res = self.mb.search_norwegian_artists(query=name, limit=6, offset=0, strict_norway=strict)
+                cands = mb_res.get("artists") or []
+            except Exception:
+                cands = []
+            if not cands:
+                continue
+            exact = next((c for c in cands if normalize_match_key(c["name"]) == norm_target), None)
+            if exact:
+                best = exact
+                break
+            # Prefer a Norway candidate if strict=False
+            if not strict:
+                no_cand = next(
+                    (c for c in cands if (c.get("country") or "").upper() == "NO" or "norway" in (c.get("origin") or "").lower()),
+                    None,
+                )
+                best = no_cand or cands[0]
+            else:
+                best = cands[0]
+            if best:
+                break
+
+        # 3. Last-resort fallback: ask Lidarr's own metadata lookup
+        if not best and self.store.get_public_config()["configured"]:
+            try:
+                lu = self.store.lidarr_client().lookup_artist(name)
+                chosen = next((a for a in lu if normalize_match_key(a.get("artistName") or "") == norm_target), None) or (lu[0] if lu else None)
+                if chosen and chosen.get("foreignArtistId"):
+                    best = {
+                        "mbid": str(chosen["foreignArtistId"]).strip().lower(),
+                        "name": chosen.get("artistName") or name,
+                        "type": "",
+                        "country": "NO",
+                        "origin": suggestion.get("origin") or "Norway",
+                        "disambiguation": chosen.get("disambiguation") or "",
+                        "years": suggestion.get("era") or "",
+                        "tags": [t for t in [suggestion.get("genre")] if t],
+                    }
+            except Exception:
+                pass
+
+        if not best:
+            return None
+
+        mbid_low = str(best["mbid"]).strip().lower()
+        match = by_mbid.get(mbid_low) or by_name.get(normalize_match_key(best["name"]))
+        stats = (match or {}).get("statistics") or {}
+        tf = int(stats.get("trackFileCount") or 0)
+        tc = int(stats.get("trackCount") or stats.get("totalTrackCount") or 0)
+        pct = float(stats.get("percentOfTracks") or (100.0 * tf / tc if tc > 0 else 0.0))
+        merged_tags = list(best.get("tags") or [])
+        if suggestion.get("genre") and suggestion["genre"].lower() not in [t.lower() for t in merged_tags]:
+            merged_tags.insert(0, suggestion["genre"])
+
+        return {
+            **best,
+            "mbid": mbid_low,
+            "origin": best.get("origin") or suggestion.get("origin") or "Norway",
+            "years": best.get("years") or suggestion.get("era") or "",
+            "tags": merged_tags[:6],
+            "inLidarr": match is not None,
+            "lidarrId": match.get("id") if match else None,
+            "monitored": bool(match.get("monitored")) if match else False,
+            "albumCount": int(stats.get("albumCount") or 0),
+            "trackFileCount": tf,
+            "trackCount": tc,
+            "percentOfTracks": round(pct, 1),
+            "rootFolderPath": (match or {}).get("rootFolderPath") or "",
+            "isTracked": mbid_low in tracked,
+            "aiReason": suggestion.get("reason") or "",
+            "aiGenre": suggestion.get("genre") or "",
+            "aiEra": suggestion.get("era") or "",
+            "aiAudience": suggestion.get("audience") or "",
+            "addStatus": "already_in_lidarr" if match else "",
+            "addMessage": "Already in Lidarr" if match else "",
+        }
+
+    def _run_ai_discovery_job(
+        self,
+        *,
+        job_id: str,
+        provider: str,
+        model: str,
+        api_key: str,
+        base_url: str,
+        criteria: str,
+        count: int,
+        audience_focus: str,
+        exclude_existing: bool,
+        auto_add: bool,
+        monitor_mode: Optional[str],
+        search_missing: bool,
+    ) -> None:
+        try:
+            lidarr_artists, _ = self._get_lidarr_artists_cached(max_age=3.0)
+            by_mbid: Dict[str, Dict[str, Any]] = {}
+            by_name: Dict[str, Dict[str, Any]] = {}
+            existing_names: List[str] = []
+            for la in lidarr_artists:
+                fid = str(la.get("foreignArtistId") or "").strip().lower()
+                if fid:
+                    by_mbid[fid] = la
+                aname = str(la.get("artistName") or "").strip()
+                if aname:
+                    existing_names.append(aname)
+                    nk = normalize_match_key(aname)
+                    if nk and nk not in by_name:
+                        by_name[nk] = la
+
+            suggestions = self.ai.suggest_norwegian_artists(
+                provider=provider,
+                model=model,
+                api_key=api_key,
+                base_url=base_url,
+                criteria=criteria,
+                count=count,
+                audience_focus=audience_focus,
+                existing_names=existing_names,
+                exclude_existing=exclude_existing,
+            )
+
+            if self._is_ai_job_cancelled(job_id):
+                self._update_ai_job(job_id, status="cancelled", phase="done", message="Cancelled.", finishedAt=utc_now_iso())
+                return
+
+            if not suggestions:
+                self._update_ai_job(
+                    job_id,
+                    status="done",
+                    phase="done",
+                    message="AI model returned no new Norwegian artist suggestions for those criteria.",
+                    finishedAt=utc_now_iso(),
+                )
+                return
+
+            self._update_ai_job(
+                job_id,
+                phase="verifying",
+                totalSuggested=len(suggestions),
+                message=f"Model suggested {len(suggestions)} artists. Verifying on MusicBrainz & checking Lidarr…",
+            )
+
+            tracked = self.store.list_tracked()
+            seen_mbids: set[str] = set()
+            added_cnt = 0
+            existing_cnt = 0
+            failed_cnt = 0
+
+            for idx, sug in enumerate(suggestions, start=1):
+                if self._is_ai_job_cancelled(job_id):
+                    self._update_ai_job(
+                        job_id,
+                        status="cancelled",
+                        phase="done",
+                        message=f"Cancelled after checking {idx - 1}/{len(suggestions)} artists.",
+                        finishedAt=utc_now_iso(),
+                    )
+                    return
+
+                self._update_ai_job(
+                    job_id,
+                    message=f"Verifying {idx}/{len(suggestions)}: {sug['name']}…",
+                )
+                resolved = self._resolve_ai_artist(sug, by_mbid, by_name, tracked)
+                if not resolved:
+                    with self._ai_jobs_lock:
+                        self._ai_jobs[job_id]["unmatched"].append({"name": sug["name"], "reason": "Not found on MusicBrainz"})
+                        self._ai_jobs[job_id]["resolvedCount"] = idx
+                    continue
+
+                if resolved["mbid"] in seen_mbids:
+                    with self._ai_jobs_lock:
+                        self._ai_jobs[job_id]["resolvedCount"] = idx
+                    continue
+                seen_mbids.add(resolved["mbid"])
+
+                if resolved["inLidarr"]:
+                    existing_cnt += 1
+                    if exclude_existing:
+                        with self._ai_jobs_lock:
+                            self._ai_jobs[job_id]["alreadyInLidarrCount"] = existing_cnt
+                            self._ai_jobs[job_id]["resolvedCount"] = idx
+                        continue
+
+                if auto_add and not resolved["inLidarr"]:
+                    self._update_ai_job(
+                        job_id,
+                        phase="adding",
+                        message=f"Adding & starting Lidarr search ({idx}/{len(suggestions)}): {resolved['name']}…",
+                    )
+                    try:
+                        add_res = self.add_artist_to_lidarr(
+                            mbid=resolved["mbid"],
+                            name=resolved["name"],
+                            origin=resolved["origin"],
+                            disambiguation=resolved.get("disambiguation") or "",
+                            tags=resolved.get("tags") or [],
+                            monitor_mode=monitor_mode,
+                            search_missing=search_missing,
+                        )
+                        resolved["inLidarr"] = True
+                        resolved["isTracked"] = True
+                        resolved["lidarrId"] = add_res.get("lidarrId")
+                        resolved["addStatus"] = add_res.get("status") or "added"
+                        resolved["addMessage"] = add_res.get("message") or "Added & searching"
+                        if add_res.get("status") == "added":
+                            added_cnt += 1
+                        else:
+                            existing_cnt += 1
+                    except Exception as exc:
+                        failed_cnt += 1
+                        resolved["addStatus"] = "error"
+                        resolved["addMessage"] = str(exc)
+
+                with self._ai_jobs_lock:
+                    self._ai_jobs[job_id]["artists"].append(resolved)
+                    self._ai_jobs[job_id]["resolvedCount"] = idx
+                    self._ai_jobs[job_id]["addedCount"] = added_cnt
+                    self._ai_jobs[job_id]["alreadyInLidarrCount"] = existing_cnt
+                    self._ai_jobs[job_id]["failedCount"] = failed_cnt
+
+            with self._ai_jobs_lock:
+                found_n = len(self._ai_jobs[job_id]["artists"])
+            if auto_add:
+                done_msg = (
+                    f"AI Discovery complete: {added_cnt} new artist(s) added to Lidarr & searching"
+                    + (f", {existing_cnt} already in library" if existing_cnt else "")
+                    + (f", {failed_cnt} failed" if failed_cnt else "")
+                    + "."
+                )
+            else:
+                done_msg = (
+                    f"AI Discovery found {found_n} verified Norwegian artist(s)"
+                    + (f" ({existing_cnt} already in Lidarr skipped)" if exclude_existing and existing_cnt else "")
+                    + ". Review and click Add Selected or Add All New!"
+                )
+            self._update_ai_job(job_id, status="done", phase="done", message=done_msg, finishedAt=utc_now_iso())
+        except Exception as exc:
+            self._update_ai_job(
+                job_id,
+                status="error",
+                phase="done",
+                error=str(exc),
+                message=f"AI Discovery error: {exc}",
+                finishedAt=utc_now_iso(),
+            )
+
+    def start_source_import_job(
+        self,
+        *,
+        source_kind: str,
+        label: str,
+        fetcher: Any,
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+        max_items: int = 50,
+    ) -> Dict[str, Any]:
+        if auto_add and not self.store.get_public_config()["configured"]:
+            raise LidarrAPIError(400, "Configure Lidarr URL and API Key in ⚙ Settings first to auto-add & start searches.")
+
+        job_id = uuid.uuid4().hex[:12]
+        job: Dict[str, Any] = {
+            "id": job_id,
+            "status": "running",
+            "phase": "fetching_source",
+            "message": f"Fetching Norwegian artists from {label}…",
+            "criteria": label,
+            "provider": source_kind,
+            "model": label,
+            "excludeExisting": bool(exclude_existing),
+            "autoAdd": bool(auto_add),
+            "totalSuggested": 0,
+            "resolvedCount": 0,
+            "addedCount": 0,
+            "alreadyInLidarrCount": 0,
+            "failedCount": 0,
+            "artists": [],
+            "unmatched": [],
+            "error": None,
+            "cancelRequested": False,
+            "startedAt": utc_now_iso(),
+            "finishedAt": None,
+        }
+        with self._ai_jobs_lock:
+            self._ai_jobs[job_id] = job
+            if len(self._ai_jobs) > 25:
+                oldest = next(iter(self._ai_jobs))
+                if oldest != job_id:
+                    self._ai_jobs.pop(oldest, None)
+
+        def worker() -> None:
+            try:
+                lidarr_artists, _ = self._get_lidarr_artists_cached(max_age=3.0)
+                by_mbid: Dict[str, Dict[str, Any]] = {}
+                by_name: Dict[str, Dict[str, Any]] = {}
+                for la in lidarr_artists:
+                    fid = str(la.get("foreignArtistId") or "").strip().lower()
+                    if fid:
+                        by_mbid[fid] = la
+                    nk = normalize_match_key(la.get("artistName") or "")
+                    if nk and nk not in by_name:
+                        by_name[nk] = la
+
+                raw_candidates = fetcher()
+                if self._is_ai_job_cancelled(job_id):
+                    self._update_ai_job(job_id, status="cancelled", phase="done", message="Cancelled.", finishedAt=utc_now_iso())
+                    return
+
+                # Fast-skip artists already in Lidarr BEFORE hitting MusicBrainz so we can grab max_items NEW ones!
+                existing_skipped = 0
+                candidates: List[Dict[str, str]] = []
+                for c in raw_candidates:
+                    if exclude_existing and normalize_match_key(c["name"]) in by_name:
+                        existing_skipped += 1
+                        continue
+                    candidates.append(c)
+                    if len(candidates) >= max(1, min(200, int(max_items))):
+                        break
+
+                if not candidates:
+                    self._update_ai_job(
+                        job_id,
+                        status="done",
+                        phase="done",
+                        alreadyInLidarrCount=existing_skipped,
+                        message=(
+                            f"All {existing_skipped} matching artists from {label} are already in your Lidarr library!"
+                            if existing_skipped
+                            else f"No artists found from {label}."
+                        ),
+                        finishedAt=utc_now_iso(),
+                    )
+                    return
+
+                self._update_ai_job(
+                    job_id,
+                    phase="verifying",
+                    totalSuggested=len(candidates),
+                    alreadyInLidarrCount=existing_skipped,
+                    message=f"Found {len(candidates)} artist(s) from {label}"
+                    + (f" ({existing_skipped} already in Lidarr skipped)" if existing_skipped else "")
+                    + ". Verifying on MusicBrainz…",
+                )
+
+                tracked = self.store.list_tracked()
+                seen_mbids: set[str] = set()
+                added_cnt = 0
+                failed_cnt = 0
+
+                for idx, cand in enumerate(candidates, start=1):
+                    if self._is_ai_job_cancelled(job_id):
+                        self._update_ai_job(
+                            job_id,
+                            status="cancelled",
+                            phase="done",
+                            message=f"Cancelled after {idx - 1}/{len(candidates)} artists.",
+                            finishedAt=utc_now_iso(),
+                        )
+                        return
+
+                    self._update_ai_job(job_id, message=f"Verifying {idx}/{len(candidates)}: {cand['name']}…")
+                    resolved = self._resolve_ai_artist(cand, by_mbid, by_name, tracked)
+                    if not resolved:
+                        with self._ai_jobs_lock:
+                            self._ai_jobs[job_id]["unmatched"].append({"name": cand["name"], "reason": "Not found on MusicBrainz"})
+                            self._ai_jobs[job_id]["resolvedCount"] = idx
+                        continue
+
+                    if resolved["mbid"] in seen_mbids:
+                        with self._ai_jobs_lock:
+                            self._ai_jobs[job_id]["resolvedCount"] = idx
+                        continue
+                    seen_mbids.add(resolved["mbid"])
+
+                    if resolved["inLidarr"]:
+                        existing_skipped += 1
+                        if exclude_existing:
+                            with self._ai_jobs_lock:
+                                self._ai_jobs[job_id]["alreadyInLidarrCount"] = existing_skipped
+                                self._ai_jobs[job_id]["resolvedCount"] = idx
+                            continue
+
+                    if auto_add and not resolved["inLidarr"]:
+                        self._update_ai_job(
+                            job_id,
+                            phase="adding",
+                            message=f"Adding & starting Lidarr search ({idx}/{len(candidates)}): {resolved['name']}…",
+                        )
+                        try:
+                            add_res = self.add_artist_to_lidarr(
+                                mbid=resolved["mbid"],
+                                name=resolved["name"],
+                                origin=resolved["origin"],
+                                disambiguation=resolved.get("disambiguation") or "",
+                                tags=resolved.get("tags") or [],
+                                monitor_mode=monitor_mode,
+                                search_missing=search_missing,
+                            )
+                            resolved["inLidarr"] = True
+                            resolved["isTracked"] = True
+                            resolved["lidarrId"] = add_res.get("lidarrId")
+                            resolved["addStatus"] = add_res.get("status") or "added"
+                            resolved["addMessage"] = add_res.get("message") or "Added & searching"
+                            if add_res.get("status") == "added":
+                                added_cnt += 1
+                            else:
+                                existing_skipped += 1
+                        except Exception as exc:
+                            failed_cnt += 1
+                            resolved["addStatus"] = "error"
+                            resolved["addMessage"] = str(exc)
+
+                    with self._ai_jobs_lock:
+                        self._ai_jobs[job_id]["artists"].append(resolved)
+                        self._ai_jobs[job_id]["resolvedCount"] = idx
+                        self._ai_jobs[job_id]["addedCount"] = added_cnt
+                        self._ai_jobs[job_id]["alreadyInLidarrCount"] = existing_skipped
+                        self._ai_jobs[job_id]["failedCount"] = failed_cnt
+
+                with self._ai_jobs_lock:
+                    found_n = len(self._ai_jobs[job_id]["artists"])
+                done_msg = (
+                    f"{label}: {added_cnt} new artist(s) added to Lidarr & searching"
+                    + (f", {existing_skipped} already in library" if existing_skipped else "")
+                    + (f", {failed_cnt} failed" if failed_cnt else "")
+                    + "."
+                    if auto_add
+                    else f"{label}: {found_n} verified Norwegian artist(s) ready"
+                    + (f" ({existing_skipped} already in Lidarr skipped)" if exclude_existing and existing_skipped else "")
+                    + "."
+                )
+                self._update_ai_job(job_id, status="done", phase="done", message=done_msg, finishedAt=utc_now_iso())
+            except Exception as exc:
+                self._update_ai_job(
+                    job_id,
+                    status="error",
+                    phase="done",
+                    error=str(exc),
+                    message=f"{label} import error: {exc}",
+                    finishedAt=utc_now_iso(),
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
+        return self.get_ai_job(job_id) or job
+
+    def start_wikipedia_import_job(
+        self,
+        *,
+        categories: List[str],
+        include_subcats: bool = False,
+        name_filter: str = "",
+        limit: int = 30,
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+    ) -> Dict[str, Any]:
+        cats = [normalize_wikipedia_category(c) for c in categories if normalize_wikipedia_category(c)]
+        if not cats:
+            raise AIDiscoveryError("Select at least one Norwegian Wikipedia category or paste a Kategori: URL.")
+        cap = max(1, min(200, int(limit)))
+        label = "Wikipedia (" + ", ".join(c.replace("Kategori:", "") for c in cats[:2]) + (f" +{len(cats)-2}" if len(cats) > 2 else "") + ")"
+
+        def fetcher() -> List[Dict[str, str]]:
+            # Fetch extra candidates so skipping already-owned artists still fills `cap`
+            fetch_cap = min(500, cap * 3 if exclude_existing else cap)
+            return self.wiki.fetch_category_artists(
+                cats,
+                include_subcats=include_subcats,
+                name_filter=name_filter,
+                max_artists=fetch_cap,
+            )
+
+        return self.start_source_import_job(
+            source_kind="wikipedia",
+            label=label,
+            fetcher=fetcher,
+            exclude_existing=exclude_existing,
+            auto_add=auto_add,
+            monitor_mode=monitor_mode,
+            search_missing=search_missing,
+            max_items=cap,
+        )
+
+    def start_spotify_import_job(
+        self,
+        *,
+        playlist_urls: List[str],
+        limit: int = 60,
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+    ) -> Dict[str, Any]:
+        clean_urls = [u.strip() for u in playlist_urls if extract_spotify_playlist_id(u)]
+        if not clean_urls:
+            raise AIDiscoveryError("Paste at least one valid public Spotify playlist URL (e.g. https://open.spotify.com/playlist/...).")
+        cap = max(1, min(200, int(limit)))
+        label = "Spotify Playlist" if len(clean_urls) == 1 else f"{len(clean_urls)} Spotify Playlists"
+
+        def fetcher() -> List[Dict[str, str]]:
+            combined: List[Dict[str, str]] = []
+            seen: set[str] = set()
+            for u in clean_urls:
+                res = self.spotify.fetch_playlist_artists(u, max_artists=200)
+                for a in res.get("artists") or []:
+                    k = normalize_match_key(a["name"])
+                    if k and k not in seen:
+                        seen.add(k)
+                        combined.append(a)
+            return combined
+
+        return self.start_source_import_job(
+            source_kind="spotify",
+            label=label,
+            fetcher=fetcher,
+            exclude_existing=exclude_existing,
+            auto_add=auto_add,
+            monitor_mode=monitor_mode,
+            search_missing=search_missing,
+            max_items=cap,
+        )
+
+    def start_pasted_list_import_job(
+        self,
+        *,
+        raw_text: str,
+        limit: int = 100,
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+    ) -> Dict[str, Any]:
+        names: List[str] = []
+        seen: set[str] = set()
+        for line in re.split(r"[\r\n,;]+", raw_text or ""):
+            cleaned = re.sub(r"^\s*(?:\d+[\.\)]\s*|[-•*]\s*)", "", line).strip()
+            k = normalize_match_key(cleaned)
+            if k and k not in seen:
+                seen.add(k)
+                names.append(cleaned)
+        if not names:
+            raise AIDiscoveryError("Paste at least one artist name (one per line or comma-separated).")
+
+        def fetcher() -> List[Dict[str, str]]:
+            return [
+                {
+                    "name": n,
+                    "origin": "Norway",
+                    "genre": "",
+                    "era": "",
+                    "audience": "",
+                    "reason": "From pasted artist list",
+                }
+                for n in names
+            ]
+
+        return self.start_source_import_job(
+            source_kind="paste",
+            label=f"Pasted List ({len(names)})",
+            fetcher=fetcher,
+            exclude_existing=exclude_existing,
+            auto_add=auto_add,
+            monitor_mode=monitor_mode,
+            search_missing=search_missing,
+            max_items=max(1, min(200, int(limit))),
+        )
+
 
 def _queue_phase(q: Dict[str, Any], messages: List[str]) -> str:
     st = str(q.get("status") or "").lower()
@@ -1554,7 +2884,18 @@ def build_handler(service: NorwegianLidarrService):
                     self._send_json(HTTPStatus.OK, {"albums": service.artist_albums(artist_id)})
                     return
 
+                m_job = re.match(r"^/api/ai/jobs/([a-zA-Z0-9_-]+)$", path)
+                if m_job:
+                    job = service.get_ai_job(m_job.group(1))
+                    if not job:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "AI discovery job not found"})
+                        return
+                    self._send_json(HTTPStatus.OK, job)
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            except AIDiscoveryError as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY if exc.status_code >= 500 else HTTPStatus.BAD_REQUEST, {"error": exc.message})
             except LidarrAPIError as exc:
                 self._send_json(HTTPStatus.BAD_GATEWAY if exc.status_code >= 500 else HTTPStatus.BAD_REQUEST, {"error": exc.message})
             except Exception as exc:
@@ -1676,7 +3017,89 @@ def build_handler(service: NorwegianLidarrService):
                     self._send_json(status, res)
                     return
 
+                if path == "/api/ai/test":
+                    res = service.test_ai_model(overrides=body)
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/ai/discover":
+                    criteria = str(body.get("criteria") or "").strip()
+                    count = _safe_int(body.get("count")) or 15
+                    audience_focus = str(body.get("audienceFocus") or "any").strip().lower()
+                    exclude_existing = bool(body.get("excludeExisting", True))
+                    auto_add = bool(body.get("autoAdd", False))
+                    monitor_mode = body.get("monitorMode")
+                    search_missing = bool(body.get("searchMissing", True))
+                    job = service.start_ai_discovery_job(
+                        criteria=criteria,
+                        count=count,
+                        audience_focus=audience_focus,
+                        exclude_existing=exclude_existing,
+                        auto_add=auto_add,
+                        monitor_mode=monitor_mode,
+                        search_missing=search_missing,
+                    )
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                    return
+
+                if path == "/api/sources/wikipedia":
+                    cats = body.get("categories") or []
+                    if isinstance(cats, str):
+                        cats = [line.strip() for line in re.split(r"[\n,]+", cats) if line.strip()]
+                    job = service.start_wikipedia_import_job(
+                        categories=cats,
+                        include_subcats=bool(body.get("includeSubcats", False)),
+                        name_filter=str(body.get("nameFilter") or ""),
+                        limit=_safe_int(body.get("limit")) or 30,
+                        exclude_existing=bool(body.get("excludeExisting", True)),
+                        auto_add=bool(body.get("autoAdd", False)),
+                        monitor_mode=body.get("monitorMode"),
+                        search_missing=bool(body.get("searchMissing", True)),
+                    )
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                    return
+
+                if path == "/api/sources/spotify":
+                    urls = body.get("playlistUrls") or []
+                    if isinstance(urls, str):
+                        urls = [line.strip() for line in re.split(r"[\s,]+", urls) if line.strip()]
+                    elif body.get("playlistUrl"):
+                        urls = [str(body["playlistUrl"]).strip()]
+                    job = service.start_spotify_import_job(
+                        playlist_urls=urls,
+                        limit=_safe_int(body.get("limit")) or 60,
+                        exclude_existing=bool(body.get("excludeExisting", True)),
+                        auto_add=bool(body.get("autoAdd", False)),
+                        monitor_mode=body.get("monitorMode"),
+                        search_missing=bool(body.get("searchMissing", True)),
+                    )
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                    return
+
+                if path == "/api/sources/paste":
+                    job = service.start_pasted_list_import_job(
+                        raw_text=str(body.get("text") or ""),
+                        limit=_safe_int(body.get("limit")) or 100,
+                        exclude_existing=bool(body.get("excludeExisting", True)),
+                        auto_add=bool(body.get("autoAdd", False)),
+                        monitor_mode=body.get("monitorMode"),
+                        search_missing=bool(body.get("searchMissing", True)),
+                    )
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                    return
+
+                m_cancel = re.match(r"^/api/ai/jobs/([a-zA-Z0-9_-]+)/cancel$", path)
+                if m_cancel:
+                    job = service.cancel_ai_job(m_cancel.group(1))
+                    if not job:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "AI discovery job not found"})
+                        return
+                    self._send_json(HTTPStatus.OK, job)
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            except AIDiscoveryError as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY if exc.status_code >= 500 else HTTPStatus.BAD_REQUEST, {"error": exc.message})
             except LidarrAPIError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.message})
             except ValueError as exc:
@@ -1789,11 +3212,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
   button.danger { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }
   button.sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
 
-  input, select {
+  input, select, textarea {
     font: inherit; font-size: 13px; color: var(--text); background: #0e131e;
     border: 1px solid var(--border); border-radius: 9px; padding: 8px 11px; outline: none;
   }
-  input:focus, select:focus { border-color: var(--accent); }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  textarea { width: 100%; resize: vertical; min-height: 68px; line-height: 1.45; }
+  .ai-reason { font-size: 12px; color: #cbd5e1; margin-top: 4px; line-height: 1.4; }
+  .ai-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  .ai-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .ai-progress-box {
+    margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+    background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(129, 140, 248, 0.35);
+    font-size: 12.5px; color: #e0e7ff;
+  }
+  .settings-section-title {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--accent); margin: 14px 0 8px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
 
   /* Settings Drawer */
   #settingsPanel {
@@ -1939,6 +3375,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
     <div class="hdr-actions">
       <span class="pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">Checking Lidarr…</span></span>
+      <span class="pill" id="aiPill" style="cursor:pointer" onclick="toggleSettings(true)" title="Configure AI Discovery Model"><span class="dot" id="aiDot"></span><span id="aiPillText">AI Model</span></span>
       <button id="btnEchoScan" style="display:none" onclick="triggerEchoScan()">↻ Scan Echo Library</button>
       <button onclick="toggleSettings()">⚙ Settings</button>
     </div>
@@ -1986,11 +3423,37 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <input id="cfgEchoPin" type="password" placeholder="6-digit PIN" />
       </div>
     </div>
+
+    <div class="settings-section-title">✨ AI Discovery Model (Finds Norwegian Artists &amp; Auto-Starts Lidarr Searches)</div>
+    <div class="settings-grid">
+      <div class="field">
+        <label>AI Provider</label>
+        <select id="cfgAiProvider" onchange="onAiProviderChange()">
+          <option value="gemini">Google Gemini (Recommended)</option>
+          <option value="openai">OpenAI / OpenAI-Compatible</option>
+          <option value="ollama">Ollama (Local — No API Key)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Model Name</label>
+        <input id="cfgAiModel" placeholder="gemini-2.5-flash" />
+        <div class="hint" id="cfgAiModelHint">e.g. gemini-2.5-flash, gemini-2.5-pro, gpt-4o-mini, llama3.2</div>
+      </div>
+      <div class="field">
+        <label>AI API Key <span id="cfgAiKeyHint" style="color:#6ee7b7"></span></label>
+        <input id="cfgAiKey" type="password" placeholder="Paste Gemini or OpenAI API key (optional for Ollama)" />
+      </div>
+      <div class="field">
+        <label>Custom Base URL (optional)</label>
+        <input id="cfgAiBaseUrl" placeholder="Leave blank for default, or http://127.0.0.1:11434 for Ollama" />
+      </div>
+    </div>
     <div class="settings-footer">
       <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)">
         <input type="checkbox" id="cfgAutoNudge" checked /> Auto-nudge Echo Server when tracked Norwegian artists import new tracks
       </label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button onclick="testAiModel()">✨ Test AI Model</button>
         <button onclick="saveAndTestSettings(true)" class="primary">Save &amp; Test Connection</button>
         <button onclick="syncTagged()">Import ‘norwegian’ Tagged from Lidarr</button>
       </div>
@@ -1998,41 +3461,169 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </section>
 
   <div class="grid">
-    <!-- LEFT: Norwegian Artist Search -->
+    <!-- LEFT: AI Model Discovery + Manual MusicBrainz Search -->
     <section class="card">
       <div class="card-title">
-        <span>1. Search Norwegian Artists</span>
-        <label style="font-size:12px;font-weight:400;color:var(--muted);display:flex;align-items:center;gap:5px">
-          <input type="checkbox" id="strictNorway" checked /> Strict Norway filter
-        </label>
+        <span>1. Find Norwegian Artists</span>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+          <button class="sm primary" id="modeTabSources" onclick="switchSearchMode('sources')">📚 Wikipedia &amp; Spotify</button>
+          <button class="sm" id="modeTabAI" onclick="switchSearchMode('ai')">✨ AI Model</button>
+          <button class="sm" id="modeTabManual" onclick="switchSearchMode('manual')">🔍 Manual</button>
+        </div>
       </div>
 
-      <form class="search-row" onsubmit="event.preventDefault(); runSearch(0);">
-        <input id="searchInput" placeholder="Artist name (e.g. Kaizers Orchestra, Aurora, DumDum Boys, Karpe…)" autocomplete="off" />
-        <select id="typeFilter" title="Artist type">
-          <option value="">All types</option>
-          <option value="group">Groups / Bands</option>
-          <option value="person">Solo Artists</option>
-        </select>
-        <button type="submit" class="primary" id="btnSearch">Search</button>
-      </form>
+      <!-- WIKIPEDIA & SPOTIFY ZERO-KEY SOURCES PANEL -->
+      <div id="sourcesSearchPanel">
+        <div style="font-size:12px;font-weight:650;color:var(--accent);margin-bottom:6px">🇳🇴 Norwegian Wikipedia Categories (no.wikipedia.org — no API key needed)</div>
+        <div class="chips" id="wikiCatChips" style="margin-top:0">
+          <button type="button" class="chip active" data-cat="Kategori:Norske sangere">Norske sangere</button>
+          <button type="button" class="chip active" data-cat="Kategori:Norske musikkgrupper">Norske musikkgrupper</button>
+          <button type="button" class="chip active" data-cat="Kategori:Norske popgrupper">Norske popgrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske rockegrupper">Norske rockegrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske visesangere">Norske visesangere</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske visegrupper">Norske visegrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske hiphopgrupper">Norske hiphopgrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske rappere">Norske rappere</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske countryband">Norske countryband</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske danseband">Norske danseband</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske bluesgrupper">Norske bluesgrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske jazzgrupper">Norske jazzgrupper</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske punkband">Norske punkband</button>
+          <button type="button" class="chip" data-cat="Kategori:Norske prog-rock-band">Norske prog-rock-band</button>
+        </div>
+        <div class="search-row" style="margin-bottom:8px">
+          <input id="wikiCustomCat" placeholder="Optional extra no.wikipedia.org/wiki/Kategori:... URL(s)" />
+          <input id="wikiNameFilter" placeholder="Filter by name (optional)" style="flex:0 1 165px" />
+        </div>
+        <div class="ai-controls" style="margin-top:4px">
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            Batch:
+            <select id="wikiLimit" style="padding:4px 8px;font-size:12px">
+              <option value="15">15 new artists</option>
+              <option value="30" selected>30 new artists</option>
+              <option value="60">60 new artists</option>
+              <option value="120">120 new artists</option>
+            </select>
+          </label>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            <input type="checkbox" id="wikiSubcats" /> Include subcategories
+          </label>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            <input type="checkbox" id="wikiExcludeExisting" checked /> Skip artists already in Lidarr
+          </label>
+        </div>
+        <div class="ai-actions">
+          <button type="button" class="primary" id="btnWikiFetch" onclick="startWikipediaImport(false)">📚 Fetch from Wikipedia</button>
+          <button type="button" class="good" id="btnWikiFetchAndAdd" onclick="startWikipediaImport(true)">🚀 Fetch &amp; Start Lidarr Searches</button>
+        </div>
 
-      <div class="chips" id="genreChips">
-        <button class="chip active" data-genre="">All Norwegian</button>
-        <button class="chip" data-genre="rock">Rock</button>
-        <button class="chip" data-genre="pop">Pop</button>
-        <button class="chip" data-genre="folk">Viser / Folk</button>
-        <button class="chip" data-genre="hip-hop">Hip-Hop</button>
-        <button class="chip" data-genre="electronic">Electronic</button>
-        <button class="chip" data-genre="metal">Metal</button>
-        <button class="chip" data-genre="jazz">Jazz</button>
-        <button class="chip" data-genre="indie">Indie</button>
-        <button class="chip" data-genre="punk">Punk</button>
-        <button class="chip" data-genre="country">Country</button>
-        <button class="chip" data-genre="dansband">Danseband</button>
+        <div style="font-size:12px;font-weight:650;color:#6ee7b7;margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--border)">🎧 Spotify Public Playlist → Artists (no API key needed)</div>
+        <div class="search-row">
+          <input id="spotifyPlaylistUrl" value="https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi" placeholder="Paste any public Spotify playlist URL (https://open.spotify.com/playlist/...)" />
+        </div>
+        <div class="ai-actions">
+          <button type="button" class="primary" id="btnSpotifyFetch" onclick="startSpotifyImport(false)">🎧 Extract Playlist Artists</button>
+          <button type="button" class="good" id="btnSpotifyFetchAndAdd" onclick="startSpotifyImport(true)">🚀 Extract &amp; Start Lidarr Searches</button>
+        </div>
+
+        <div style="font-size:12px;font-weight:650;color:#cbd5e1;margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--border)">📋 Paste Artist Names (e.g. copied from AllMusic or any list)</div>
+        <textarea id="pasteArtistList" style="min-height:54px" placeholder="Paste artist names (one per line or comma-separated) — e.g. copied from AllMusic Norway birthplace list…"></textarea>
+        <div class="ai-actions">
+          <button type="button" class="primary" id="btnPasteFetch" onclick="startPasteImport(false)">📋 Verify List</button>
+          <button type="button" class="good" id="btnPasteFetchAndAdd" onclick="startPasteImport(true)">🚀 Verify &amp; Start Lidarr Searches</button>
+        </div>
       </div>
 
-      <div class="batch-bar">
+      <!-- AI MODEL DISCOVERY PANEL -->
+      <div id="aiSearchPanel" style="display:none">
+        <textarea id="aiCriteria" placeholder="Describe what Norwegian artists you want the AI model to find and search in Lidarr…&#10;Example: Classic Norwegian rock & viser bands from the 80s–2000s (Vamp, DumDum Boys, deLillos, Åge Aleksandersen style) with a Norwegian audience, skip black metal."></textarea>
+
+        <div class="chips" id="aiPresetChips">
+          <button type="button" class="chip" data-prompt="Classic Norwegian rock & viser legends from the 1980s–2010s (similar to DumDum Boys, deLillos, Vamp, CC Cowboys, Di Derre, Åge Aleksandersen, Jokke & Valentinerne).">Classic Norsk Rock</button>
+          <button type="button" class="chip" data-prompt="Popular Norwegian pop & radio hitmakers singing in Norwegian or popular in Norway (e.g. Astrid S, Dagny, Gabrielle, Chris Holsten, Sondre Justad, Ina Wroldsen, Ramon, Emma Steinbakken).">Norsk Pop &amp; Hits</button>
+          <button type="button" class="chip" data-prompt="Norwegian viser, folk, and acoustic singer-songwriters (e.g. Odd Nordstoga, Hellbillies, Kari Bremnes, Bjørn Eidsvåg, Jan Eggum, Lillebjørn Nilsen, Stein Torleif Bjella, Moddi).">Viser &amp; Folk</button>
+          <button type="button" class="chip" data-prompt="Norwegian hip-hop, rap, and urban R&B artists (e.g. Karpe, Klovner i Kamp, Lars Vaular, Cezinando, Arif, Unge Ferrari, Kamelen, Marstein, Undergrunn).">Norsk Hip-Hop</button>
+          <button type="button" class="chip" data-prompt="Trønderrock and Norwegian festive rock bands (e.g. Åge Aleksandersen, D.D.E., Sie Gubba, Rotlaus, Stage Dolls, TNT, Tre Små Kinesere, Prudence).">Trønderrock &amp; Fest</button>
+          <button type="button" class="chip" data-prompt="Bergen Wave, Norwegian indie, dream-pop, and alternative artists (e.g. Kings of Convenience, Sondre Lerche, Kakkmaddafakka, Highasakite, Susanne Sundfør, Girl in Red, Boy Pablo).">Bergen Wave / Indie</button>
+          <button type="button" class="chip" data-prompt="Norwegian electronic, synth, and dance artists with strong international or Scandinavian appeal (e.g. Röyksopp, Todd Terje, Lindstrøm, Kygo, Alan Walker, Matoma, Seeb, Lemaitre).">Norsk Electronic</button>
+          <button type="button" class="chip" data-prompt="Norwegian country, americana, and danseband favorites (e.g. Hellbillies, Vassendgutane, Ole Ivars, Dænsebændet, Staut, Torgeir & Kjendisene, Gunslingers).">Country / Danseband</button>
+        </div>
+
+        <div class="ai-controls">
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            Find:
+            <select id="aiCount" style="padding:4px 8px;font-size:12px">
+              <option value="10">10 artists</option>
+              <option value="15" selected>15 artists</option>
+              <option value="25">25 artists</option>
+              <option value="40">40 artists</option>
+            </select>
+          </label>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            Audience:
+            <select id="aiAudience" style="padding:4px 8px;font-size:12px">
+              <option value="any">Any audience</option>
+              <option value="norwegian" selected>Norwegian audience (domestic)</option>
+              <option value="international">International audience</option>
+            </select>
+          </label>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+            <input type="checkbox" id="aiExcludeExisting" checked /> Skip artists already in Lidarr
+          </label>
+        </div>
+
+        <div class="ai-actions">
+          <button type="button" class="primary" id="btnAiDiscover" onclick="startAiDiscovery(false)">✨ Find Matching Artists</button>
+          <button type="button" class="good" id="btnAiDiscoverAndAdd" onclick="startAiDiscovery(true)">🚀 Find &amp; Start Lidarr Searches</button>
+        </div>
+      </div>
+
+      <div id="aiProgressBox" class="ai-progress-box" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span id="aiProgressText">Starting discovery…</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <strong id="aiProgressPct">0%</strong>
+            <button type="button" class="sm danger" id="btnAiCancel" onclick="cancelAiDiscovery()" style="display:none">Stop</button>
+          </div>
+        </div>
+        <div class="progress-wrap"><div class="progress-bar" id="aiProgressBar" style="width:10%"></div></div>
+      </div>
+
+      <!-- MANUAL MUSICBRAINZ PANEL -->
+      <div id="manualSearchPanel" style="display:none">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+          <label style="font-size:12px;font-weight:400;color:var(--muted);display:flex;align-items:center;gap:5px">
+            <input type="checkbox" id="strictNorway" checked /> Strict Norway filter
+          </label>
+        </div>
+
+        <form class="search-row" onsubmit="event.preventDefault(); runSearch(0);">
+          <input id="searchInput" placeholder="Artist name (e.g. Kaizers Orchestra, Aurora, DumDum Boys, Karpe…)" autocomplete="off" />
+          <select id="typeFilter" title="Artist type">
+            <option value="">All types</option>
+            <option value="group">Groups / Bands</option>
+            <option value="person">Solo Artists</option>
+          </select>
+          <button type="submit" class="primary" id="btnSearch">Search</button>
+        </form>
+
+        <div class="chips" id="genreChips">
+          <button class="chip active" data-genre="">All Norwegian</button>
+          <button class="chip" data-genre="rock">Rock</button>
+          <button class="chip" data-genre="pop">Pop</button>
+          <button class="chip" data-genre="folk">Viser / Folk</button>
+          <button class="chip" data-genre="hip-hop">Hip-Hop</button>
+          <button class="chip" data-genre="electronic">Electronic</button>
+          <button class="chip" data-genre="metal">Metal</button>
+          <button class="chip" data-genre="jazz">Jazz</button>
+          <button class="chip" data-genre="indie">Indie</button>
+          <button class="chip" data-genre="punk">Punk</button>
+          <button class="chip" data-genre="country">Country</button>
+          <button class="chip" data-genre="dansband">Danseband</button>
+        </div>
+      </div>
+
+      <div class="batch-bar" style="margin-top:10px">
         <div class="left">
           <label style="display:flex;align-items:center;gap:5px">
             <input type="checkbox" id="selectAllBox" onchange="toggleSelectAll(this.checked)" /> Select all
@@ -2056,7 +3647,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div id="searchBanner" class="banner" style="display:none"></div>
       <div id="searchResults" class="list">
-        <div class="empty">Type a Norwegian artist name or pick a genre above and click <strong>Search</strong>.</div>
+        <div class="empty">Describe what Norwegian artists you want above (or pick a preset chip) and click <strong>✨ Find Matching Artists</strong> or <strong>🚀 Find &amp; Start Lidarr Searches</strong>.</div>
       </div>
       <div class="pager" id="searchPager" style="display:none">
         <span id="pagerInfo"></span>
@@ -2118,6 +3709,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <script>
 const state = {
   config: null,
+  searchMode: "sources",
   genre: "",
   offset: 0,
   limit: 25,
@@ -2128,6 +3720,8 @@ const state = {
   polling: true,
   pollTimer: null,
   busyBatch: false,
+  aiJobId: null,
+  aiPollTimer: null,
 };
 
 function esc(s) {
@@ -2184,6 +3778,64 @@ function populateSelect(el, items, selectedVal, labelFn, valFn) {
   }
 }
 
+function updateAiPill(cfg) {
+  const dot = document.getElementById("aiDot");
+  const txt = document.getElementById("aiPillText");
+  if (!cfg) return;
+  const prov = (cfg.aiProvider || "gemini").toUpperCase();
+  const mdl = cfg.aiModel || "gemini-2.5-flash";
+  if (cfg.aiConfigured) {
+    dot.className = "dot ok";
+    txt.textContent = `AI: ${prov} (${mdl})`;
+  } else {
+    dot.className = "dot warn";
+    txt.textContent = `Configure AI Model`;
+  }
+}
+
+function onAiProviderChange() {
+  const prov = document.getElementById("cfgAiProvider").value;
+  const modelEl = document.getElementById("cfgAiModel");
+  const baseEl = document.getElementById("cfgAiBaseUrl");
+  const defaults = { gemini: "gemini-2.5-flash", openai: "gpt-4o-mini", ollama: "llama3.2" };
+  if (!modelEl.value.trim() || Object.values(defaults).includes(modelEl.value.trim())) {
+    modelEl.value = defaults[prov] || "gemini-2.5-flash";
+  }
+  if (prov === "ollama" && !baseEl.value.trim()) {
+    baseEl.value = "http://127.0.0.1:11434";
+  } else if (prov !== "ollama" && baseEl.value.trim() === "http://127.0.0.1:11434") {
+    baseEl.value = "";
+  }
+}
+
+function switchSearchMode(mode) {
+  state.searchMode = (mode === "manual" || mode === "ai" || mode === "sources") ? mode : "sources";
+  document.getElementById("sourcesSearchPanel").style.display = state.searchMode === "sources" ? "block" : "none";
+  document.getElementById("aiSearchPanel").style.display = state.searchMode === "ai" ? "block" : "none";
+  document.getElementById("manualSearchPanel").style.display = state.searchMode === "manual" ? "block" : "none";
+  document.getElementById("modeTabSources").classList.toggle("primary", state.searchMode === "sources");
+  document.getElementById("modeTabAI").classList.toggle("primary", state.searchMode === "ai");
+  document.getElementById("modeTabManual").classList.toggle("primary", state.searchMode === "manual");
+  document.getElementById("searchPager").style.display = (state.searchMode === "manual" && state.results.length) ? "flex" : "none";
+}
+
+async function testAiModel() {
+  const payload = {
+    aiProvider: document.getElementById("cfgAiProvider").value,
+    aiModel: document.getElementById("cfgAiModel").value.trim(),
+    aiBaseUrl: document.getElementById("cfgAiBaseUrl").value.trim(),
+  };
+  const keyVal = document.getElementById("cfgAiKey").value.trim();
+  if (keyVal) payload.aiApiKey = keyVal;
+  try {
+    showToast(`Testing ${payload.aiProvider.toUpperCase()} (${payload.aiModel || "default"})…`);
+    const res = await api("/api/ai/test", { method: "POST", body: JSON.stringify(payload) });
+    showToast(`✓ AI model ready: ${res.provider.toUpperCase()} (${res.model})`, 4500);
+  } catch (e) {
+    showToast("AI test failed: " + e.message, 6000);
+  }
+}
+
 async function loadConfigAndTest() {
   try {
     const cfg = await api("/api/config");
@@ -2194,9 +3846,14 @@ async function loadConfigAndTest() {
     document.getElementById("cfgEchoUrl").value = cfg.echoServerUrl || "";
     document.getElementById("cfgPinHint").textContent = cfg.hasEchoServerPin ? `(saved: ${cfg.echoServerPinMask})` : "";
     document.getElementById("cfgAutoNudge").checked = cfg.autoNudgeEcho !== false;
+    document.getElementById("cfgAiProvider").value = cfg.aiProvider || "gemini";
+    document.getElementById("cfgAiModel").value = cfg.aiModel || "gemini-2.5-flash";
+    document.getElementById("cfgAiKeyHint").textContent = cfg.hasAiApiKey ? `(saved: ${cfg.aiApiKeyMask})` : "";
+    document.getElementById("cfgAiBaseUrl").value = cfg.aiBaseUrl || "";
     document.getElementById("monitorMode").value = cfg.monitorMode || "all";
     document.getElementById("searchOnAdd").checked = cfg.searchOnAdd !== false;
     document.getElementById("btnEchoScan").style.display = (cfg.echoServerUrl && cfg.hasEchoServerPin) ? "inline-block" : "none";
+    updateAiPill(cfg);
 
     if (!cfg.configured) {
       setConnPill("warn", "Configure Lidarr");
@@ -2264,23 +3921,235 @@ async function saveAndTestSettings() {
     autoNudgeEcho: document.getElementById("cfgAutoNudge").checked,
     monitorMode: document.getElementById("monitorMode").value,
     searchOnAdd: document.getElementById("searchOnAdd").checked,
+    aiProvider: document.getElementById("cfgAiProvider").value,
+    aiModel: document.getElementById("cfgAiModel").value.trim(),
+    aiBaseUrl: document.getElementById("cfgAiBaseUrl").value.trim(),
   };
   const keyVal = document.getElementById("cfgKey").value.trim();
   if (keyVal) payload.lidarrApiKey = keyVal;
   const pinVal = document.getElementById("cfgEchoPin").value.trim();
   if (pinVal) payload.echoServerPin = pinVal;
+  const aiKeyVal = document.getElementById("cfgAiKey").value.trim();
+  if (aiKeyVal) payload.aiApiKey = aiKeyVal;
 
   try {
     const res = await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
     document.getElementById("cfgKey").value = "";
     document.getElementById("cfgEchoPin").value = "";
+    document.getElementById("cfgAiKey").value = "";
     state.config = res.config;
     document.getElementById("cfgKeyHint").textContent = res.config.hasLidarrApiKey ? `(saved: ${res.config.lidarrApiKeyMask})` : "";
     document.getElementById("cfgPinHint").textContent = res.config.hasEchoServerPin ? `(saved: ${res.config.echoServerPinMask})` : "";
+    document.getElementById("cfgAiKeyHint").textContent = res.config.hasAiApiKey ? `(saved: ${res.config.aiApiKeyMask})` : "";
     document.getElementById("btnEchoScan").style.display = (res.config.echoServerUrl && res.config.hasEchoServerPin) ? "inline-block" : "none";
-    await testLidarrConnection(true);
+    updateAiPill(res.config);
+    if (res.config.configured) {
+      await testLidarrConnection(true);
+    } else {
+      showToast("Settings saved!");
+    }
   } catch (e) {
     showToast("Failed to save: " + e.message, 4500);
+  }
+}
+
+// Wikipedia category multi-select chips
+document.getElementById("wikiCatChips").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".chip");
+  if (!btn) return;
+  btn.classList.toggle("active");
+});
+
+// AI preset chips
+document.getElementById("aiPresetChips").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".chip");
+  if (!btn) return;
+  document.querySelectorAll("#aiPresetChips .chip").forEach(c => c.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("aiCriteria").value = btn.dataset.prompt || "";
+});
+
+function setAiBusy(busy) {
+  ["btnAiDiscover", "btnAiDiscoverAndAdd", "btnWikiFetch", "btnWikiFetchAndAdd", "btnSpotifyFetch", "btnSpotifyFetchAndAdd", "btnPasteFetch", "btnPasteFetchAndAdd"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = busy;
+  });
+  document.getElementById("btnAiCancel").style.display = busy ? "inline-block" : "none";
+}
+
+async function _launchDiscoveryJob(endpoint, payload, startMsg) {
+  clearInterval(state.aiPollTimer);
+  setAiBusy(true);
+  state.results = [];
+  state.selected.clear();
+  document.getElementById("selectAllBox").checked = false;
+  document.getElementById("searchPager").style.display = "none";
+  document.getElementById("searchBanner").style.display = "none";
+  document.getElementById("aiProgressBox").style.display = "block";
+  document.getElementById("aiProgressText").textContent = startMsg;
+  document.getElementById("aiProgressPct").textContent = "…";
+  document.getElementById("aiProgressBar").style.width = "12%";
+  document.getElementById("searchResults").innerHTML = `<div class="empty">${esc(startMsg)}</div>`;
+
+  try {
+    const job = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
+    state.aiJobId = job.id;
+    applyAiJobState(job);
+    state.aiPollTimer = setInterval(pollAiJob, 1000);
+  } catch (e) {
+    setAiBusy(false);
+    document.getElementById("aiProgressBox").style.display = "none";
+    document.getElementById("searchResults").innerHTML = `<div class="banner err">${esc(e.message)}</div>`;
+    showToast(e.message, 5500);
+  }
+}
+
+async function startWikipediaImport(autoAdd) {
+  const cats = Array.from(document.querySelectorAll("#wikiCatChips .chip.active")).map(b => b.dataset.cat).filter(Boolean);
+  const custom = document.getElementById("wikiCustomCat").value.trim();
+  if (custom) {
+    custom.split(/[\n,]+/).map(s => s.trim()).filter(Boolean).forEach(c => cats.push(c));
+  }
+  if (!cats.length) {
+    showToast("Select at least one Norwegian Wikipedia category chip or paste a Kategori: URL.", 4500);
+    return;
+  }
+  await _launchDiscoveryJob(
+    "/api/sources/wikipedia",
+    {
+      categories: cats,
+      includeSubcats: document.getElementById("wikiSubcats").checked,
+      nameFilter: document.getElementById("wikiNameFilter").value.trim(),
+      limit: Number(document.getElementById("wikiLimit").value || 30),
+      excludeExisting: document.getElementById("wikiExcludeExisting").checked,
+      autoAdd: !!autoAdd,
+      monitorMode: document.getElementById("monitorMode").value,
+      searchMissing: document.getElementById("searchOnAdd").checked,
+    },
+    "Fetching Norwegian artists from no.wikipedia.org…"
+  );
+}
+
+async function startSpotifyImport(autoAdd) {
+  const raw = document.getElementById("spotifyPlaylistUrl").value.trim();
+  if (!raw) {
+    showToast("Paste a public Spotify playlist URL first.", 4500);
+    return;
+  }
+  await _launchDiscoveryJob(
+    "/api/sources/spotify",
+    {
+      playlistUrls: raw,
+      limit: 100,
+      excludeExisting: document.getElementById("wikiExcludeExisting").checked,
+      autoAdd: !!autoAdd,
+      monitorMode: document.getElementById("monitorMode").value,
+      searchMissing: document.getElementById("searchOnAdd").checked,
+    },
+    "Extracting artists from Spotify playlist…"
+  );
+}
+
+async function startPasteImport(autoAdd) {
+  const raw = document.getElementById("pasteArtistList").value.trim();
+  if (!raw) {
+    showToast("Paste at least one artist name first.", 4500);
+    return;
+  }
+  await _launchDiscoveryJob(
+    "/api/sources/paste",
+    {
+      text: raw,
+      limit: 150,
+      excludeExisting: document.getElementById("wikiExcludeExisting").checked,
+      autoAdd: !!autoAdd,
+      monitorMode: document.getElementById("monitorMode").value,
+      searchMissing: document.getElementById("searchOnAdd").checked,
+    },
+    "Verifying pasted artist list on MusicBrainz…"
+  );
+}
+
+async function startAiDiscovery(autoAdd) {
+  if (!state.config || !state.config.aiConfigured) {
+    toggleSettings(true);
+    showToast("Add your Gemini / OpenAI API key (or choose local Ollama) in ⚙ Settings first.", 5500);
+    return;
+  }
+  const criteria = document.getElementById("aiCriteria").value.trim() || "Essential Norwegian artists across classic rock, pop, and viser";
+  await _launchDiscoveryJob(
+    "/api/ai/discover",
+    {
+      criteria,
+      count: Number(document.getElementById("aiCount").value || 15),
+      audienceFocus: document.getElementById("aiAudience").value || "any",
+      excludeExisting: document.getElementById("aiExcludeExisting").checked,
+      autoAdd: !!autoAdd,
+      monitorMode: document.getElementById("monitorMode").value,
+      searchMissing: document.getElementById("searchOnAdd").checked,
+    },
+    `Contacting ${state.config.aiProvider.toUpperCase()} (${state.config.aiModel})…`
+  );
+}
+
+async function pollAiJob() {
+  if (!state.aiJobId) return;
+  try {
+    const job = await api(`/api/ai/jobs/${encodeURIComponent(state.aiJobId)}`);
+    applyAiJobState(job);
+    if (job.status !== "running") {
+      clearInterval(state.aiPollTimer);
+      state.aiPollTimer = null;
+      setAiBusy(false);
+      if (job.autoAdd && job.addedCount > 0) {
+        refreshMonitor();
+      }
+    }
+  } catch (e) {
+    clearInterval(state.aiPollTimer);
+    state.aiPollTimer = null;
+    setAiBusy(false);
+  }
+}
+
+async function cancelAiDiscovery() {
+  if (!state.aiJobId) return;
+  try {
+    await api(`/api/ai/jobs/${encodeURIComponent(state.aiJobId)}/cancel`, { method: "POST", body: "{}" });
+    showToast("Cancelling AI discovery…");
+  } catch (e) {}
+}
+
+function applyAiJobState(job) {
+  const box = document.getElementById("aiProgressBox");
+  const txt = document.getElementById("aiProgressText");
+  const pctEl = document.getElementById("aiProgressPct");
+  const bar = document.getElementById("aiProgressBar");
+  box.style.display = "block";
+  txt.textContent = job.message || "";
+
+  let pct = 15;
+  if (job.status === "done") pct = 100;
+  else if (job.totalSuggested > 0) {
+    pct = Math.min(98, Math.max(15, Math.round((job.resolvedCount / job.totalSuggested) * 100)));
+  }
+  pctEl.textContent = job.status === "error" ? "ERR" : `${pct}%`;
+  bar.style.width = `${pct}%`;
+  bar.className = "progress-bar " + (job.status === "done" ? "done" : (job.status === "error" ? "err" : ""));
+
+  if (job.status === "error") {
+    document.getElementById("searchResults").innerHTML = `<div class="banner err">${esc(job.error || job.message)}</div>`;
+    return;
+  }
+
+  state.results = job.artists || [];
+  state.totalCount = state.results.length;
+  state.offset = 0;
+  if (state.results.length || job.status !== "running") {
+    renderSearchResults();
+  }
+  if (job.autoAdd && job.addedCount > 0) {
+    refreshMonitor();
   }
 }
 
@@ -2363,8 +4232,13 @@ function renderSearchResults() {
   box.innerHTML = state.results.map(a => {
     const checked = state.selected.has(a.mbid) ? "checked" : "";
     let statusBadge = `<span class="badge b-muted">Not in Lidarr</span>`;
-    let actionBtn = `<button class="sm primary" onclick="addSingle('${esc(a.mbid)}')">+ Add to Lidarr</button>`;
-    if (a.inLidarr) {
+    let actionBtn = `<button class="sm primary" onclick="addSingle('${esc(a.mbid)}')">+ Add &amp; Search</button>`;
+    if (a.addStatus === "added") {
+      statusBadge = `<span class="badge b-ok">🚀 Added &amp; Searching</span>`;
+      actionBtn = a.lidarrId ? `<button class="sm" onclick="triggerArtistSearch(${a.lidarrId}, '${esc(a.name)}')">Re-search</button>` : "";
+    } else if (a.addStatus === "error") {
+      statusBadge = `<span class="badge b-err" title="${esc(a.addMessage || "")}">Add Failed</span>`;
+    } else if (a.inLidarr) {
       if (a.trackCount > 0 && a.percentOfTracks >= 99.5) {
         statusBadge = `<span class="badge b-ok">✓ In Library (${a.trackFileCount} tracks)</span>`;
         actionBtn = `<button class="sm" onclick="addSingle('${esc(a.mbid)}')">Track</button>`;
@@ -2373,8 +4247,10 @@ function renderSearchResults() {
         actionBtn = `<button class="sm" onclick="addSingle('${esc(a.mbid)}')">Search &amp; Track</button>`;
       }
     }
+    const audBadge = a.aiAudience ? `<span class="badge b-imp">Audience: ${esc(a.aiAudience)}</span>` : "";
     const metaParts = [a.type, a.origin, a.years].filter(Boolean).join(" • ");
     const tagsHtml = (a.tags || []).slice(0, 5).map(t => `<span class="tag">${esc(t)}</span>`).join("");
+    const reasonHtml = a.aiReason ? `<div class="ai-reason">✨ ${esc(a.aiReason)}</div>` : "";
     return `
       <div class="artist-row">
         <div class="artist-left">
@@ -2383,8 +4259,10 @@ function renderSearchResults() {
             <div class="artist-name">
               <span>${esc(a.name)}</span>
               ${statusBadge}
+              ${audBadge}
             </div>
             <div class="artist-meta">${esc(metaParts)}${a.disambiguation ? " — " + esc(a.disambiguation) : ""}</div>
+            ${reasonHtml}
             ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ""}
           </div>
         </div>
@@ -2393,12 +4271,16 @@ function renderSearchResults() {
     `;
   }).join("");
 
-  const start = state.offset + 1;
-  const end = state.offset + state.results.length;
-  document.getElementById("pagerInfo").textContent = `Showing ${start}–${end} of ${state.totalCount.toLocaleString()} Norwegian matches`;
-  document.getElementById("btnPrev").disabled = state.offset <= 0;
-  document.getElementById("btnNext").disabled = end >= state.totalCount;
-  pager.style.display = "flex";
+  if (state.searchMode === "manual") {
+    const start = state.offset + 1;
+    const end = state.offset + state.results.length;
+    document.getElementById("pagerInfo").textContent = `Showing ${start}–${end} of ${state.totalCount.toLocaleString()} Norwegian matches`;
+    document.getElementById("btnPrev").disabled = state.offset <= 0;
+    document.getElementById("btnNext").disabled = end >= state.totalCount;
+    pager.style.display = "flex";
+  } else {
+    pager.style.display = "none";
+  }
 }
 
 async function addSingle(mbid) {

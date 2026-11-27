@@ -395,6 +395,311 @@ class NorwegianLidarrTests(unittest.TestCase):
             self.assertTrue(scan_res["ok"])
             self.assertEqual(len(mock_state.echo_scans), 1)
 
+    def test_parse_ai_artist_suggestions_handles_fences_and_dedupes(self) -> None:
+        raw = """Here are your matches:
+```json
+{
+  "artists": [
+    {"name": "Kaizers Orchestra", "origin": "Bryne, Norway", "genre": "Rock", "audience": "Norwegian", "reason": "Iconic Norwegian alternative rock band"},
+    {"name": "kaizers orchestra", "origin": "Norway", "genre": "Rock", "reason": "Duplicate"},
+    {"name": "Vamp", "origin": "Haugesund, Norway", "genre": "Folk Rock", "audience": "Norwegian", "reason": "Classic Norwegian folk rock"}
+  ]
+}
+```"""
+        parsed = nl.parse_ai_artist_suggestions(raw)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["name"], "Kaizers Orchestra")
+        self.assertEqual(parsed[0]["audience"], "Norwegian")
+        self.assertEqual(parsed[1]["name"], "Vamp")
+
+    def test_ai_discovery_and_auto_add_to_lidarr(self) -> None:
+        import time
+
+        mock_state = MockBackendState()
+        lidarr_srv, mb_srv, echo_srv = start_mock_servers(mock_state)
+        self.addCleanup(lidarr_srv.shutdown)
+        self.addCleanup(lidarr_srv.server_close)
+        self.addCleanup(mb_srv.shutdown)
+        self.addCleanup(mb_srv.server_close)
+        self.addCleanup(echo_srv.shutdown)
+        self.addCleanup(echo_srv.server_close)
+
+        # Mock OpenAI-compatible AI server returning a-ha (already in Lidarr) + Kaizers Orchestra (new)
+        class MockAIHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                _ = self.rfile.read(length) if length else b""
+                payload = {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "artists": [
+                                            {
+                                                "name": "a-ha",
+                                                "origin": "Oslo, Norway",
+                                                "genre": "Synth-pop",
+                                                "audience": "International",
+                                                "reason": "Already in Lidarr - should be excluded",
+                                            },
+                                            {
+                                                "name": "Kaizers Orchestra",
+                                                "origin": "Bryne, Norway",
+                                                "genre": "Rock",
+                                                "audience": "Norwegian",
+                                                "reason": "Classic Norwegian rock band matching criteria",
+                                            },
+                                        ]
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        ai_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAIHandler)
+        threading.Thread(target=ai_srv.serve_forever, daemon=True).start()
+        self.addCleanup(ai_srv.shutdown)
+        self.addCleanup(ai_srv.server_close)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = nl.AppStore(Path(tmpdir))
+            store.update_config(
+                {
+                    "lidarrUrl": f"http://127.0.0.1:{lidarr_srv.server_port}",
+                    "lidarrApiKey": "secret-lidarr-key",
+                    "aiProvider": "openai",
+                    "aiModel": "mock-norwegian-curator",
+                    "aiApiKey": "test-ai-key",
+                    "aiBaseUrl": f"http://127.0.0.1:{ai_srv.server_port}",
+                }
+            )
+            mb_client = nl.MusicBrainzClient(
+                base_url=f"http://127.0.0.1:{mb_srv.server_port}",
+                min_interval=0.0,
+            )
+            service = nl.NorwegianLidarrService(store, mb_client=mb_client)
+            app_srv = ThreadingHTTPServer(("127.0.0.1", 0), nl.build_handler(service))
+            threading.Thread(target=app_srv.serve_forever, daemon=True).start()
+            self.addCleanup(app_srv.shutdown)
+            self.addCleanup(app_srv.server_close)
+            base = f"http://127.0.0.1:{app_srv.server_port}"
+
+            def get_json(path: str) -> Dict[str, Any]:
+                with urllib.request.urlopen(base + path, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            def post_json(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+                req = urllib.request.Request(
+                    base + path,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            # 1. Test AI model endpoint
+            t_res = post_json("/api/ai/test", {})
+            self.assertTrue(t_res["ok"])
+            self.assertEqual(t_res["model"], "mock-norwegian-curator")
+
+            # 2. Start AI Discovery with autoAdd=True & excludeExisting=True
+            job = post_json(
+                "/api/ai/discover",
+                {
+                    "criteria": "Classic Norwegian rock bands",
+                    "count": 10,
+                    "audienceFocus": "norwegian",
+                    "excludeExisting": True,
+                    "autoAdd": True,
+                    "searchMissing": True,
+                },
+            )
+            self.assertIn("id", job)
+
+            # 3. Poll until job completes
+            final_job = job
+            for _ in range(40):
+                final_job = get_json(f"/api/ai/jobs/{job['id']}")
+                if final_job["status"] != "running":
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(final_job["status"], "done")
+            self.assertEqual(final_job["addedCount"], 1)
+            self.assertEqual(len(final_job["artists"]), 1)
+            self.assertEqual(final_job["artists"][0]["name"], "Kaizers Orchestra")
+            self.assertEqual(final_job["artists"][0]["addStatus"], "added")
+            self.assertEqual(final_job["artists"][0]["aiAudience"], "Norwegian")
+            # Verify Lidarr actually received POST /api/v1/artist with searchForMissingAlbums=True
+            self.assertEqual(len(mock_state.posted_artists), 1)
+            self.assertEqual(mock_state.posted_artists[0]["artistName"], "Kaizers Orchestra")
+            self.assertTrue(mock_state.posted_artists[0]["addOptions"]["searchForMissingAlbums"])
+
+    def test_wikipedia_and_spotify_sources_auto_add_to_lidarr(self) -> None:
+        import time
+
+        self.assertEqual(
+            nl.normalize_wikipedia_category("https://no.wikipedia.org/wiki/Kategori:Norske_sangere"),
+            "Kategori:Norske sangere",
+        )
+        self.assertEqual(nl.clean_wikipedia_artist_title("Aftenlandet (band)"), "Aftenlandet")
+        self.assertIsNone(nl.clean_wikipedia_artist_title("Liste over norske rockeband"))
+        self.assertEqual(
+            nl.extract_spotify_playlist_id("https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi?si=abc"),
+            "6KvurbFc68DTA8gO4tOZsi",
+        )
+
+        mock_state = MockBackendState()
+        lidarr_srv, mb_srv, echo_srv = start_mock_servers(mock_state)
+        self.addCleanup(lidarr_srv.shutdown)
+        self.addCleanup(lidarr_srv.server_close)
+        self.addCleanup(mb_srv.shutdown)
+        self.addCleanup(mb_srv.server_close)
+        self.addCleanup(echo_srv.shutdown)
+        self.addCleanup(echo_srv.server_close)
+
+        class MockWikiHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                payload = {
+                    "query": {
+                        "categorymembers": [
+                            {"ns": 0, "title": "Liste over norske grupper"},
+                            {"ns": 0, "title": "a-ha"},
+                            {"ns": 0, "title": "Kaizers Orchestra (band)"},
+                        ]
+                    }
+                }
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        class MockSpotifyHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                next_data = {
+                    "props": {
+                        "pageProps": {
+                            "state": {
+                                "data": {
+                                    "entity": {
+                                        "name": "Top 50 norske rockeband",
+                                        "trackList": [
+                                            {"title": "Take On Me", "subtitle": "a-ha"},
+                                            {"title": "Ompa til du dør", "subtitle": "Kaizers Orchestra"},
+                                        ],
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                body = f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(next_data)}</script></html>'.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        wiki_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockWikiHandler)
+        spot_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockSpotifyHandler)
+        threading.Thread(target=wiki_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=spot_srv.serve_forever, daemon=True).start()
+        self.addCleanup(wiki_srv.shutdown)
+        self.addCleanup(wiki_srv.server_close)
+        self.addCleanup(spot_srv.shutdown)
+        self.addCleanup(spot_srv.server_close)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = nl.AppStore(Path(tmpdir))
+            store.update_config(
+                {
+                    "lidarrUrl": f"http://127.0.0.1:{lidarr_srv.server_port}",
+                    "lidarrApiKey": "secret-lidarr-key",
+                }
+            )
+            service = nl.NorwegianLidarrService(
+                store,
+                mb_client=nl.MusicBrainzClient(base_url=f"http://127.0.0.1:{mb_srv.server_port}", min_interval=0.0),
+                wiki_client=nl.NorwegianWikipediaClient(api_url=f"http://127.0.0.1:{wiki_srv.server_port}/w/api.php"),
+                spotify_client=nl.SpotifyPlaylistArtistClient(embed_base_url=f"http://127.0.0.1:{spot_srv.server_port}/embed/playlist"),
+            )
+            app_srv = ThreadingHTTPServer(("127.0.0.1", 0), nl.build_handler(service))
+            threading.Thread(target=app_srv.serve_forever, daemon=True).start()
+            self.addCleanup(app_srv.shutdown)
+            self.addCleanup(app_srv.server_close)
+            base = f"http://127.0.0.1:{app_srv.server_port}"
+
+            def get_json(path: str) -> Dict[str, Any]:
+                with urllib.request.urlopen(base + path, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            def post_json(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+                req = urllib.request.Request(
+                    base + path,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            # 1. Wikipedia source (review mode): skips a-ha (in Lidarr), finds Kaizers Orchestra
+            wjob = post_json(
+                "/api/sources/wikipedia",
+                {
+                    "categories": ["https://no.wikipedia.org/wiki/Kategori:Norske_musikkgrupper"],
+                    "excludeExisting": True,
+                    "autoAdd": False,
+                },
+            )
+            for _ in range(40):
+                wjob = get_json(f"/api/ai/jobs/{wjob['id']}")
+                if wjob["status"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(wjob["status"], "done")
+            self.assertEqual([a["name"] for a in wjob["artists"]], ["Kaizers Orchestra"])
+
+            # 2. Spotify playlist source (autoAdd=True): adds Kaizers Orchestra & starts Lidarr search!
+            sjob = post_json(
+                "/api/sources/spotify",
+                {
+                    "playlistUrl": "https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi",
+                    "excludeExisting": True,
+                    "autoAdd": True,
+                    "searchMissing": True,
+                },
+            )
+            for _ in range(40):
+                sjob = get_json(f"/api/ai/jobs/{sjob['id']}")
+                if sjob["status"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(sjob["status"], "done")
+            self.assertEqual(sjob["addedCount"], 1)
+            self.assertEqual(len(mock_state.posted_artists), 1)
+            self.assertEqual(mock_state.posted_artists[0]["artistName"], "Kaizers Orchestra")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,13 @@ A simple, zero-dependency, standalone Python 3 web app for searching Norwegian a
 
 ## Features
 
-- **Norwegian-focused artist search (MusicBrainz API v2):** Filter by `country:NO` / `area:Norway` with name search (including `æ/ø/å` and aliases), genre chips (Rock, Pop, Viser/Folk, Hip-Hop, Electronic, Metal, Jazz, Indie, Punk, Country, Danseband), artist type filter, and pagination.
+- **📚 Norwegian Wikipedia & Spotify Playlist Sources (No API Key Required):**
+  - Pull artists directly from `no.wikipedia.org` categories (`Kategori:Norske sangere`, `Kategori:Norske musikkgrupper`, `Kategori:Norske popgrupper`, `Kategori:Norske rockegrupper`, `Kategori:Norske visesangere`, `Kategori:Norske hiphopgrupper`, etc.) with optional subcategory crawling and name filtering.
+  - Extract every unique artist from any public Spotify playlist URL (e.g. `https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi`).
+  - Paste any custom list of artist names (e.g. copied from AllMusic or a chart) to verify and batch-add.
+  - Automatically skips artists already in Lidarr and offers 1-click **🚀 Fetch & Start Lidarr Searches** to add all new matches and immediately trigger Lidarr album searches.
+- **✨ AI Model Discovery & Auto-Search (Gemini, OpenAI/Compatible, or Local Ollama):** Describe the Norwegian artists you want in plain English or Norwegian (or click a preset like *Classic Norsk Rock*, *Viser & Folk*, *Trønderrock*, *Norsk Hip-Hop*, *Bergen Wave*), choose an audience focus (*Norwegian domestic* vs *International*), automatically skip artists already in your Lidarr library, verify every suggestion on MusicBrainz, and either review them or click **🚀 Find & Start Lidarr Searches**.
+- **🔍 Manual MusicBrainz Norwegian search:** Filter by `country:NO` / `area:Norway` with name search (including `æ/ø/å` and aliases), genre chips, artist type filter, and pagination.
 - **Live Lidarr cross-check:** Search results immediately show whether each artist is already in Lidarr and how many tracks are imported.
 - **Single or batch add to Lidarr:** Add one artist, add selected checkboxes, or **Add All New** from a search page. Resolves exact MusicBrainz IDs (`lidarr:<mbid>`) so Lidarr always matches the right artist.
 - **Same music library as the rest:** Uses your existing Lidarr **Root Folder**, **Quality Profile**, and **Metadata Profile**, so every imported album lands directly in the same music library folder. Optionally applies a `norwegian` tag in Lidarr without changing folder structure.
