@@ -22,6 +22,9 @@ services:
       # - ECHO_PIN=123456
       # Optional: match your Mac SMB mount prefix so server Track IDs match existing Mac playlists 1:1
       # - ECHO_LEGACY_PATH_PREFIX=/Volumes/Media/MUSIC
+      # Optional: Cloudflare Tunnel single-domain NAT remote access (serves /login, /player, /radio, /party on one domain)
+      # - ECHO_PUBLIC_DOMAIN=echo.yourdomain.com
+      # - ECHO_CF_TUNNEL_TOKEN=eyJ...
       - ECHO_SCAN_INTERVAL=30m
     volumes:
       - /mnt/user/appdata/my-echo-server:/config
