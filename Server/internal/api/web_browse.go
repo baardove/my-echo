@@ -6,12 +6,15 @@ import (
 	"io"
 	mathrand "math/rand"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/baardove/my-echo/server/internal/config"
 	"github.com/baardove/my-echo/server/internal/db"
+	"github.com/google/uuid"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -30,10 +33,12 @@ type webTrackDTO struct {
 	Format        string   `json:"format"`
 	FormatDetail  string   `json:"formatDetail,omitempty"`
 	IsHiRes       bool     `json:"isHiRes"`
-	ArtworkHash   *string  `json:"artworkHash,omitempty"`
-	ArrivalUnix   int64    `json:"arrivalUnix"`
-	UserRating    int      `json:"userRating"`
-	BPM           float64  `json:"bpm,omitempty"`
+	ArtworkHash      *string  `json:"artworkHash,omitempty"`
+	ArrivalUnix      int64    `json:"arrivalUnix"`
+	UserRating       int      `json:"userRating"`
+	UserPlayCount    int      `json:"userPlayCount,omitempty"`
+	OnlinePopularity int      `json:"onlinePopularity,omitempty"`
+	BPM              float64  `json:"bpm,omitempty"`
 	VocalStartSec float64  `json:"vocalStartSec,omitempty"`
 	VocalEndSec   float64  `json:"vocalEndSec,omitempty"`
 	Energy        float64  `json:"energy,omitempty"`
@@ -167,7 +172,7 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
 	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
 
-	ratingMap := s.loadTrackRatingsMap()
+	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
 	edGenresByAlb := s.loadAlbumEditorialGenresMap()
 
@@ -175,7 +180,7 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 	tokens := parseSimpleTokens(query)
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
-		enrichTrackDTO(&dto, tr, ratingMap, analysisMap, edGenresByAlb)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
 		if minRating > 0 && dto.UserRating < minRating {
 			continue
 		}
@@ -522,7 +527,7 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	ratingMap := s.loadTrackRatingsMap()
+	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
 	edGenresByAlb := s.loadAlbumEditorialGenresMap()
 	albRatingMap := s.loadAlbumRatingsMap()
@@ -531,7 +536,7 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
 		if dto.AlbumKey == key {
-			enrichTrackDTO(&dto, tr, ratingMap, analysisMap, edGenresByAlb)
+			enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
 			matched = append(matched, dto)
 		}
 	}
@@ -668,14 +673,14 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	ratingMap := s.loadTrackRatingsMap()
+	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
 	edGenresByAlb := s.loadAlbumEditorialGenresMap()
 	var matched []webTrackDTO
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
 		if strings.ToLower(dto.AlbumArtist) == key || strings.ToLower(dto.Artist) == key {
-			enrichTrackDTO(&dto, tr, ratingMap, analysisMap, edGenresByAlb)
+			enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
 			matched = append(matched, dto)
 		}
 	}
@@ -729,9 +734,13 @@ func (s *Server) handleWebPlaylists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tracks, _ := s.store.LoadAllTracks()
+	statsMap := s.loadTrackStatsMap()
+	analysisMap, _ := s.store.ListTrackAnalysisMap()
+	edGenresByAlb := s.loadAlbumEditorialGenresMap()
 	byID := make(map[string]webTrackDTO, len(tracks)*2)
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
 		byID[dto.ID] = dto
 		byID[tr.TrackKey] = dto
 		if tr.LegacyID != "" {
@@ -762,6 +771,16 @@ func (s *Server) handlePartyQR(w http.ResponseWriter, r *http.Request) {
 	targetURL := fmt.Sprintf("http://%s:%d", s.cfg.EffectiveAdvertiseHost(), s.cfg.PartyHTTPPort)
 	if st.JoinURL != nil && *st.JoinURL != "" {
 		targetURL = *st.JoinURL
+	}
+	if strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode"))) != "lan" {
+		if pubBase := s.activePublicBaseURL(r); pubBase != "" {
+			switch s.cfg.Remote.PublicPartyAccess {
+			case config.RemoteAccessPublic:
+				targetURL = pubBase + "/party"
+			case config.RemoteAccessToken:
+				targetURL = pubBase + "/party/" + url.PathEscape(s.cfg.Remote.PartyShareToken)
+			}
+		}
 	}
 	if custom := strings.TrimSpace(r.URL.Query().Get("url")); custom != "" {
 		targetURL = custom
@@ -1010,6 +1029,18 @@ func (s *Server) handleWebFacets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) loadTrackStatsMap() map[string]db.SharedTrackStats {
+	stats, err := s.store.ListTrackStats()
+	if err != nil {
+		return nil
+	}
+	m := make(map[string]db.SharedTrackStats, len(stats))
+	for _, st := range stats {
+		m[st.TrackID] = st
+	}
+	return m
+}
+
 func (s *Server) loadTrackRatingsMap() map[string]int {
 	stats, err := s.store.ListTrackStats()
 	if err != nil {
@@ -1070,8 +1101,34 @@ func lookupTrackRating(ratingMap map[string]int, tr db.TrackRecord) int {
 	return 0
 }
 
-func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, ratingMap map[string]int, analysisMap map[string]db.TrackAnalysis, edGenresByAlb map[string][]string) {
-	dto.UserRating = lookupTrackRating(ratingMap, tr)
+func lookupTrackStats(statsMap map[string]db.SharedTrackStats, tr db.TrackRecord) (db.SharedTrackStats, bool) {
+	if statsMap == nil {
+		return db.SharedTrackStats{}, false
+	}
+	if st, ok := statsMap[tr.EffectiveID()]; ok {
+		return st, true
+	}
+	if st, ok := statsMap[tr.TrackKey]; ok {
+		return st, true
+	}
+	if tr.LegacyID != "" {
+		if st, ok := statsMap[tr.LegacyID]; ok {
+			return st, true
+		}
+	}
+	return db.SharedTrackStats{}, false
+}
+
+func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.SharedTrackStats, analysisMap map[string]db.TrackAnalysis, edGenresByAlb map[string][]string) {
+	if st, ok := lookupTrackStats(statsMap, tr); ok {
+		if st.UserRating != nil && *st.UserRating > 0 {
+			dto.UserRating = *st.UserRating
+		}
+		dto.UserPlayCount = st.UserPlayCount
+		if st.OnlinePopularity != nil && *st.OnlinePopularity > 0 {
+			dto.OnlinePopularity = *st.OnlinePopularity
+		}
+	}
 	seen := make(map[string]bool)
 	addTag := func(t string) {
 		t = strings.TrimSpace(t)
@@ -1157,7 +1214,7 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ratingMap := s.loadTrackRatingsMap()
+	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
 	edGenresByAlb := s.loadAlbumEditorialGenresMap()
 	tokens := parseSimpleTokens(query)
@@ -1165,7 +1222,7 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 	var pool []webTrackDTO
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
-		enrichTrackDTO(&dto, tr, ratingMap, analysisMap, edGenresByAlb)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
 		if minRating > 0 && dto.UserRating < minRating {
 			continue
 		}
@@ -1245,4 +1302,93 @@ func yearMatchesEraCSV(year *int, releaseDate string, eraCSV string) bool {
 	return matchesAnyCSV(eraCSV, func(e string) bool {
 		return strings.EqualFold(e, decade)
 	})
+}
+
+func (s *Server) handleWebPlayed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		TrackID string `json:"trackId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.TrackID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing trackId"})
+		return
+	}
+	tid := strings.TrimSpace(req.TrackID)
+	now := time.Now().UTC()
+	curCount := 0
+	if list, err := s.store.ListTrackStats(); err == nil {
+		for _, st := range list {
+			if st.TrackID == tid {
+				curCount = st.UserPlayCount
+				break
+			}
+		}
+	}
+	nextCount := curCount + 1
+	_ = s.store.MergeTrackStats([]db.SharedTrackStats{{
+		TrackID:       tid,
+		UserPlayCount: nextCount,
+		LastPlayedAt:  &now,
+		UpdatedAt:     now,
+	}})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "userPlayCount": nextCount})
+}
+
+func (s *Server) handleWebPlaylistAdd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		PlaylistID   string `json:"playlistId"`
+		PlaylistName string `json:"playlistName"`
+		TrackID      string `json:"trackId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16_384)).Decode(&req); err != nil || strings.TrimSpace(req.TrackID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing trackId"})
+		return
+	}
+	tid := strings.TrimSpace(req.TrackID)
+	now := time.Now().UTC()
+
+	pls, _ := s.store.ListPlaylists(false)
+	if pid := strings.TrimSpace(req.PlaylistID); pid != "" {
+		for _, p := range pls {
+			if p.ID == pid {
+				exists := false
+				for _, id := range p.TrackIDs {
+					if id == tid {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					p.TrackIDs = append(p.TrackIDs, tid)
+					p.UpdatedAt = now
+					_ = s.store.MergePlaylists([]db.SharedPlaylist{p})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "playlist": p, "alreadyIn": exists})
+				return
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Playlist not found"})
+		return
+	}
+
+	name := strings.TrimSpace(req.PlaylistName)
+	if name == "" {
+		name = "Web Favorites"
+	}
+	p := db.SharedPlaylist{
+		ID:        uuid.NewString(),
+		Name:      name,
+		TrackIDs:  []string{tid},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_ = s.store.MergePlaylists([]db.SharedPlaylist{p})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "playlist": p, "created": true})
 }

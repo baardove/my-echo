@@ -21,6 +21,7 @@ import (
 	"github.com/baardove/my-echo/server/internal/admin"
 	"github.com/baardove/my-echo/server/internal/analysis"
 	"github.com/baardove/my-echo/server/internal/artwork"
+	"github.com/baardove/my-echo/server/internal/auth"
 	"github.com/baardove/my-echo/server/internal/broadcast"
 	"github.com/baardove/my-echo/server/internal/config"
 	"github.com/baardove/my-echo/server/internal/db"
@@ -50,7 +51,7 @@ type Server struct {
 	dlna      *dlna.Manager
 	netmap    *netmap.Manager
 	tunnel    *tunnel.Manager
-	adminUI   http.Handler
+	adminUI   *admin.Handler
 }
 
 func New(
@@ -60,7 +61,7 @@ func New(
 	snap *snapshot.Builder,
 	idx *indexer.Indexer,
 	partyEngine *party.Engine,
-	adminUI http.Handler,
+	adminUI *admin.Handler,
 ) *Server {
 	return &Server{
 		cfg:      cfg,
@@ -109,15 +110,33 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	partyHandler := s.party.Handler()
 
-	// Public health, Docker/Web app icon, remote PIN login & DLNA/live stream endpoints
+	// Public health, Web app icon, remote login/logout, single-domain Party/Player/Radio URLs & live streams
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/api/v1/info", s.handleInfo)
 	mux.HandleFunc("/api/party/qr.png", s.handlePartyQR)
 	mux.HandleFunc("/api/v2/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("/api/v2/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("/api/v2/auth/me", s.handleAuthMe)
+
+	// Single-domain URL-only Radio DJ streaming player & live streams
+	mux.HandleFunc("/radio", s.handleRadioPlayerPage)
+	mux.HandleFunc("/radio/", s.handleRadioPlayerPage)
+	mux.HandleFunc("/api/public/radio/", s.handlePublicRadioAPI)
 	if s.broadcast != nil {
-		mux.HandleFunc("/stream/dj.mp3", s.broadcast.ServeDJStream)
+		mux.HandleFunc("/stream/dj.mp3", s.handleDJStreamRoute)
+		mux.HandleFunc("/stream/dj.m3u", s.handleDJStreamRoute)
+		mux.HandleFunc("/stream/dj/", s.handleDJStreamRoute)
 		mux.HandleFunc("/stream/party.mp3", s.broadcast.ServePartyStream)
 	}
+
+	// Single-domain Player via URL (/player and /player/<token>)
+	mux.HandleFunc("/player", s.handlePlayerPage)
+	mux.HandleFunc("/player/", s.handlePlayerPage)
+
+	// Single-domain Party Mode Guest Web UI (/party and /party/<token>)
+	mux.HandleFunc("/party", s.handlePartyPage)
+	mux.HandleFunc("/party/", s.handlePartyPage)
+
 	if s.dlna != nil {
 		mux.HandleFunc("/dlna/device.xml", s.dlna.ServeDeviceXML)
 		mux.HandleFunc("/dlna/cds.xml", s.dlna.ServeCDSXML)
@@ -127,6 +146,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/icon.png", s.adminUI)
 		mux.Handle("/favicon.ico", s.adminUI)
 		mux.Handle("/apple-touch-icon.png", s.adminUI)
+		mux.Handle("/login", s.adminUI)
+		mux.Handle("/login/", s.adminUI)
+		mux.Handle("/u/", s.adminUI)
 	}
 
 	// Full Dark-Neon Web App (Browse, Play, Party Mode & Server Control)
@@ -143,61 +165,74 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	// Authenticated v1 Apple TV / Companion endpoints
-	mux.HandleFunc("/api/v1/ping", s.requireAuth(s.handlePing))
-	mux.HandleFunc("/api/v1/catalog/full", s.requireAuth(s.handleCatalogFull))
-	mux.HandleFunc("/api/v1/catalog/track/", s.requireAuth(s.handleCatalogTrackStream))
-	mux.HandleFunc("/api/v1/artwork/", s.requireAuth(s.handleArtwork))
-	mux.HandleFunc("/api/v1/party/state", s.requireAuth(s.handlePartyState))
-	mux.HandleFunc("/api/v1/remote/command", s.requireAuth(s.handleRemoteCommand))
+	mux.HandleFunc("/api/v1/ping", s.requirePlayerAuth(s.handlePing))
+	mux.HandleFunc("/api/v1/catalog/full", s.requireUserAuth(s.handleCatalogFull))
+	mux.HandleFunc("/api/v1/catalog/track/", s.requirePlayerAuth(s.handleCatalogTrackStream))
+	mux.HandleFunc("/api/v1/artwork/", s.requirePlayerAuth(s.handleArtwork))
+	mux.HandleFunc("/api/v1/party/state", s.requirePlayerAuth(s.handlePartyState))
+	mux.HandleFunc("/api/v1/remote/command", s.requireAdminAuth(s.handleRemoteCommand))
 
 	// Authenticated v2 Partitioned Compressed Delta Index, Web Browse, Settings & Shared State endpoints
-	mux.HandleFunc("/api/v2/libraries", s.requireAuth(s.handleLibraries))
-	mux.HandleFunc("/api/v2/index/manifest", s.requireAuth(s.handleIndexManifest))
-	mux.HandleFunc("/api/v2/index/delta", s.requireAuth(s.handleIndexDelta))
-	mux.HandleFunc("/api/v2/index/shards/", s.requireAuth(s.handleIndexShard))
-	mux.HandleFunc("/api/v2/index/editorial", s.requireAuth(s.handleIndexEditorial))
-	mux.HandleFunc("/api/v2/artwork/batch", s.requireAuth(s.handleArtworkBatch))
-	mux.HandleFunc("/api/v2/sync/state", s.requireAuth(s.handleSyncState))
-	mux.HandleFunc("/api/v2/admin/status", s.requireAuth(s.handleAdminStatus))
-	mux.HandleFunc("/api/v2/admin/scan", s.requireAuth(s.handleAdminScan))
-	mux.HandleFunc("/api/v2/admin/settings", s.requireAuth(s.handleAdminSettings))
-	mux.HandleFunc("/api/v2/admin/editorial/enrich", s.requireAuth(s.handleAdminEditorialEnrich))
-	mux.HandleFunc("/api/v2/admin/analysis/run", s.requireAuth(s.handleAdminAnalysisRun))
-	mux.HandleFunc("/api/v2/admin/analysis/stop", s.requireAuth(s.handleAdminAnalysisStop))
-	mux.HandleFunc("/api/v2/admin/lidarr/status", s.requireAuth(s.handleLidarrStatus))
-	mux.HandleFunc("/api/v2/admin/lidarr/register-webhook", s.requireAuth(s.handleLidarrRegisterWebhook))
-	mux.HandleFunc("/api/v2/webhooks/lidarr", s.requireAuth(s.handleLidarrWebhook))
+	mux.HandleFunc("/api/v2/libraries", s.requireUserAuth(s.handleLibraries))
+	mux.HandleFunc("/api/v2/index/manifest", s.requireUserAuth(s.handleIndexManifest))
+	mux.HandleFunc("/api/v2/index/delta", s.requireUserAuth(s.handleIndexDelta))
+	mux.HandleFunc("/api/v2/index/shards/", s.requireUserAuth(s.handleIndexShard))
+	mux.HandleFunc("/api/v2/index/editorial", s.requireUserAuth(s.handleIndexEditorial))
+	mux.HandleFunc("/api/v2/artwork/batch", s.requireUserAuth(s.handleArtworkBatch))
+	mux.HandleFunc("/api/v2/sync/state", s.requireUserAuth(s.handleSyncState))
+	mux.HandleFunc("/api/v2/admin/status", s.requireAdminAuth(s.handleAdminStatus))
+	mux.HandleFunc("/api/v2/admin/scan", s.requireAdminAuth(s.handleAdminScan))
+	mux.HandleFunc("/api/v2/admin/settings", s.requireAdminAuth(s.handleAdminSettings))
+	mux.HandleFunc("/api/v2/admin/editorial/enrich", s.requireAdminAuth(s.handleAdminEditorialEnrich))
+	mux.HandleFunc("/api/v2/admin/analysis/run", s.requireAdminAuth(s.handleAdminAnalysisRun))
+	mux.HandleFunc("/api/v2/admin/analysis/stop", s.requireAdminAuth(s.handleAdminAnalysisStop))
+	mux.HandleFunc("/api/v2/admin/lidarr/status", s.requireAdminAuth(s.handleLidarrStatus))
+	mux.HandleFunc("/api/v2/admin/lidarr/register-webhook", s.requireAdminAuth(s.handleLidarrRegisterWebhook))
+	mux.HandleFunc("/api/v2/webhooks/lidarr", s.requireAdminAuth(s.handleLidarrWebhook))
+
+	// User Accounts Management (Admin only)
+	mux.HandleFunc("/api/v2/users", s.requireAdminAuth(s.handleUsers))
+	mux.HandleFunc("/api/v2/users/update", s.requireAdminAuth(s.handleUserUpdate))
 
 	// AI Radio DJ Mode endpoints
-	mux.HandleFunc("/api/v2/dj/state", s.requireAuth(s.handleDJState))
-	mux.HandleFunc("/api/v2/dj/options", s.requireAuth(s.handleDJOptions))
-	mux.HandleFunc("/api/v2/dj/session/create", s.requireAuth(s.handleDJSessionCreate))
-	mux.HandleFunc("/api/v2/dj/queue/add", s.requireAuth(s.handleDJQueueAdd))
-	mux.HandleFunc("/api/v2/dj/queue/action", s.requireAuth(s.handleDJQueueAction))
-	mux.HandleFunc("/api/v2/dj/audio/", s.requireAuth(s.handleDJAudio))
-	mux.HandleFunc("/api/v2/dj/test-voice", s.requireAuth(s.handleDJTestVoice))
-	mux.HandleFunc("/api/v2/dj/models/live", s.requireAuth(s.handleDJLiveModels))
-	mux.HandleFunc("/api/v2/dj/profiles", s.requireAuth(s.handleDJProfiles))
-	mux.HandleFunc("/api/v2/web/tracks", s.requireAuth(s.handleWebTracks))
-	mux.HandleFunc("/api/v2/web/albums", s.requireAuth(s.handleWebAlbums))
-	mux.HandleFunc("/api/v2/web/album", s.requireAuth(s.handleWebAlbumDetail))
-	mux.HandleFunc("/api/v2/web/artists", s.requireAuth(s.handleWebArtists))
-	mux.HandleFunc("/api/v2/web/artist", s.requireAuth(s.handleWebArtistDetail))
-	mux.HandleFunc("/api/v2/web/playlists", s.requireAuth(s.handleWebPlaylists))
-	mux.HandleFunc("/api/v2/web/facets", s.requireAuth(s.handleWebFacets))
-	mux.HandleFunc("/api/v2/web/rate", s.requireAuth(s.handleWebRate))
-	mux.HandleFunc("/api/v2/web/random-queue", s.requireAuth(s.handleWebRandomQueue))
+	mux.HandleFunc("/api/v2/dj/state", s.requirePlayerAuth(s.handleDJState))
+	mux.HandleFunc("/api/v2/dj/options", s.requirePlayerAuth(s.handleDJOptions))
+	mux.HandleFunc("/api/v2/dj/session/create", s.requireUserAuth(s.handleDJSessionCreate))
+	mux.HandleFunc("/api/v2/dj/queue/add", s.requireUserAuth(s.handleDJQueueAdd))
+	mux.HandleFunc("/api/v2/dj/queue/action", s.requireUserAuth(s.handleDJQueueAction))
+	mux.HandleFunc("/api/v2/dj/audio/", s.requirePlayerAuth(s.handleDJAudio))
+	mux.HandleFunc("/api/v2/dj/test-voice", s.requireAdminAuth(s.handleDJTestVoice))
+	mux.HandleFunc("/api/v2/dj/models/live", s.requireAdminAuth(s.handleDJLiveModels))
+	mux.HandleFunc("/api/v2/dj/profiles", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			s.requirePlayerAuth(s.handleDJProfiles)(w, r)
+			return
+		}
+		s.requireAdminAuth(s.handleDJProfiles)(w, r)
+	})
+	mux.HandleFunc("/api/v2/web/tracks", s.requirePlayerAuth(s.handleWebTracks))
+	mux.HandleFunc("/api/v2/web/albums", s.requirePlayerAuth(s.handleWebAlbums))
+	mux.HandleFunc("/api/v2/web/album", s.requirePlayerAuth(s.handleWebAlbumDetail))
+	mux.HandleFunc("/api/v2/web/artists", s.requirePlayerAuth(s.handleWebArtists))
+	mux.HandleFunc("/api/v2/web/artist", s.requirePlayerAuth(s.handleWebArtistDetail))
+	mux.HandleFunc("/api/v2/web/playlists", s.requirePlayerAuth(s.handleWebPlaylists))
+	mux.HandleFunc("/api/v2/web/facets", s.requirePlayerAuth(s.handleWebFacets))
+	mux.HandleFunc("/api/v2/web/rate", s.requireUserAuth(s.handleWebRate))
+	mux.HandleFunc("/api/v2/web/played", s.requireUserAuth(s.handleWebPlayed))
+	mux.HandleFunc("/api/v2/web/playlist-add", s.requireUserAuth(s.handleWebPlaylistAdd))
+	mux.HandleFunc("/api/v2/web/random-queue", s.requirePlayerAuth(s.handleWebRandomQueue))
 
-	// Remote Access (Cloudflare Tunnel + UPnP-IGD/NAT-PMP) & DLNA Casting endpoints
-	mux.HandleFunc("/api/v2/remote/status", s.requireAuth(s.handleRemoteStatus))
-	mux.HandleFunc("/api/v2/remote/upnp/sync", s.requireAuth(s.handleRemoteUPnPSync))
-	mux.HandleFunc("/api/v2/remote/tunnel/restart", s.requireAuth(s.handleRemoteTunnelRestart))
-	mux.HandleFunc("/api/v2/dlna/discover", s.requireAuth(s.handleDLNADiscover))
-	mux.HandleFunc("/api/v2/dlna/cast", s.requireAuth(s.handleDLNACast))
-	mux.HandleFunc("/api/v2/dlna/stop", s.requireAuth(s.handleDLNAStop))
+	// Remote Access (Cloudflare Tunnel + Share Tokens + Legacy UPnP) & DLNA Casting endpoints (Admin only)
+	mux.HandleFunc("/api/v2/remote/status", s.requireAdminAuth(s.handleRemoteStatus))
+	mux.HandleFunc("/api/v2/remote/tokens/rotate", s.requireAdminAuth(s.handleRemoteRotateToken))
+	mux.HandleFunc("/api/v2/remote/upnp/sync", s.requireAdminAuth(s.handleRemoteUPnPSync))
+	mux.HandleFunc("/api/v2/remote/tunnel/restart", s.requireAdminAuth(s.handleRemoteTunnelRestart))
+	mux.HandleFunc("/api/v2/dlna/discover", s.requireAdminAuth(s.handleDLNADiscover))
+	mux.HandleFunc("/api/v2/dlna/cast", s.requireAdminAuth(s.handleDLNACast))
+	mux.HandleFunc("/api/v2/dlna/stop", s.requireAdminAuth(s.handleDLNAStop))
 
-	// Expose Party host & renderer routes on main API port as well for single-endpoint Apple TV / Mac control
-	mux.Handle("/api/party/", partyHandler)
+	// Expose Party host & guest routes on main API port under the single Cloudflare domain
+	mux.Handle("/api/party/", s.requirePartyAccess(partyHandler))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -211,24 +246,59 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) requirePlayerAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if admin.HasValidSessionCookie(r, s.cfg.PairingPIN) {
+		p := auth.ResolvePrincipal(r, s.cfg, s.store)
+		if p.CanPlay() {
 			next(w, r)
 			return
 		}
-		tok := strings.TrimSpace(r.Header.Get("X-Echo-Token"))
-		if tok == "" {
-			tok = strings.TrimSpace(r.URL.Query().Get("token"))
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error": "Authentication required (sign in or provide X-Echo-Token)",
+		})
+	}
+}
+
+func (s *Server) requireUserAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := auth.ResolvePrincipal(r, s.cfg, s.store)
+		if p.IsUserOrAdmin() {
+			next(w, r)
+			return
 		}
-		if tok == "" || tok != s.cfg.PairingPIN {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{
-				"error": "Invalid or missing pairing PIN (X-Echo-Token)",
+		if p.Authenticated {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "User account login required for this action",
 			})
 			return
 		}
-		next(w, r)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error": "Authentication required",
+		})
 	}
+}
+
+func (s *Server) requireAdminAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := auth.ResolvePrincipal(r, s.cfg, s.store)
+		if p.IsAdmin() {
+			next(w, r)
+			return
+		}
+		if p.Authenticated {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "Admin privileges required",
+			})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error": "Admin authentication required",
+		})
+	}
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireUserAuth(next)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -869,19 +939,25 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 				CustomPrompt     *string  `json:"customPrompt"`
 			} `json:"dj"`
 			Remote *struct {
-				CloudflareEnabled     *bool   `json:"cloudflareEnabled"`
-				CloudflareMode        *string `json:"cloudflareMode"`
-				CloudflareToken       *string `json:"cloudflareToken"`
-				ClearCloudflareToken  *bool   `json:"clearCloudflareToken"`
-				CloudflareExposeDJ    *bool   `json:"cloudflareExposeDJ"`
-				CloudflareExposeParty *bool   `json:"cloudflareExposeParty"`
-				UPnPEnabled           *bool   `json:"upnpEnabled"`
-				UPnPExposeParty       *bool   `json:"upnpExposeParty"`
-				UPnPExposeDJ          *bool   `json:"upnpExposeDJ"`
-				UPnPExternalParty     *int    `json:"upnpExternalParty"`
-				UPnPExternalDJ        *int    `json:"upnpExternalDJ"`
-				UPnPGatewayOverride   *string `json:"upnpGatewayOverride"`
-				RequirePINOnRemote    *bool   `json:"requirePINOnRemote"`
+				CloudflareEnabled      *bool   `json:"cloudflareEnabled"`
+				CloudflareMode         *string `json:"cloudflareMode"`
+				CloudflarePublicDomain *string `json:"cloudflarePublicDomain"`
+				CloudflareToken        *string `json:"cloudflareToken"`
+				ClearCloudflareToken   *bool   `json:"clearCloudflareToken"`
+				PublicPartyAccess      *string `json:"publicPartyAccess"`
+				PlayerURLAccess        *string `json:"playerURLAccess"`
+				RadioDJURLAccess       *string `json:"radioDJURLAccess"`
+				AllowUserLogin         *bool   `json:"allowUserLogin"`
+				AllowPINLogin          *bool   `json:"allowPINLogin"`
+				CloudflareExposeDJ     *bool   `json:"cloudflareExposeDJ"`
+				CloudflareExposeParty  *bool   `json:"cloudflareExposeParty"`
+				UPnPEnabled            *bool   `json:"upnpEnabled"`
+				UPnPExposeParty        *bool   `json:"upnpExposeParty"`
+				UPnPExposeDJ           *bool   `json:"upnpExposeDJ"`
+				UPnPExternalParty      *int    `json:"upnpExternalParty"`
+				UPnPExternalDJ         *int    `json:"upnpExternalDJ"`
+				UPnPGatewayOverride    *string `json:"upnpGatewayOverride"`
+				RequirePINOnRemote     *bool   `json:"requirePINOnRemote"`
 			} `json:"remote"`
 			DLNA *struct {
 				Enabled      *bool   `json:"enabled"`
@@ -1006,10 +1082,28 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			if req.Remote.CloudflareMode != nil && strings.TrimSpace(*req.Remote.CloudflareMode) != "" {
 				s.cfg.Remote.CloudflareMode = strings.ToLower(strings.TrimSpace(*req.Remote.CloudflareMode))
 			}
+			if req.Remote.CloudflarePublicDomain != nil {
+				s.cfg.Remote.CloudflarePublicDomain = strings.TrimRight(strings.TrimSpace(*req.Remote.CloudflarePublicDomain), "/")
+			}
 			if req.Remote.ClearCloudflareToken != nil && *req.Remote.ClearCloudflareToken {
 				s.cfg.Remote.CloudflareToken = ""
 			} else if req.Remote.CloudflareToken != nil && strings.TrimSpace(*req.Remote.CloudflareToken) != "" {
 				s.cfg.Remote.CloudflareToken = strings.TrimSpace(*req.Remote.CloudflareToken)
+			}
+			if req.Remote.PublicPartyAccess != nil {
+				s.cfg.Remote.PublicPartyAccess = *req.Remote.PublicPartyAccess
+			}
+			if req.Remote.PlayerURLAccess != nil {
+				s.cfg.Remote.PlayerURLAccess = *req.Remote.PlayerURLAccess
+			}
+			if req.Remote.RadioDJURLAccess != nil {
+				s.cfg.Remote.RadioDJURLAccess = *req.Remote.RadioDJURLAccess
+			}
+			if req.Remote.AllowUserLogin != nil {
+				s.cfg.Remote.AllowUserLogin = *req.Remote.AllowUserLogin
+			}
+			if req.Remote.AllowPINLogin != nil {
+				s.cfg.Remote.AllowPINLogin = *req.Remote.AllowPINLogin
 			}
 			if req.Remote.CloudflareExposeDJ != nil {
 				s.cfg.Remote.CloudflareExposeDJ = *req.Remote.CloudflareExposeDJ
@@ -1038,6 +1132,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			if req.Remote.RequirePINOnRemote != nil {
 				s.cfg.Remote.RequirePINOnRemote = *req.Remote.RequirePINOnRemote
 			}
+			config.NormalizeRemoteConfig(&s.cfg.Remote)
 		}
 		if req.DLNA != nil {
 			if req.DLNA.Enabled != nil {
@@ -1100,19 +1195,25 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 			"customPrompt":      djCfg.CustomPrompt,
 		},
 		"remote": map[string]any{
-			"cloudflareEnabled":     s.cfg.Remote.CloudflareEnabled,
-			"cloudflareMode":        s.cfg.Remote.CloudflareMode,
-			"hasCloudflareToken":    strings.TrimSpace(s.cfg.Remote.CloudflareToken) != "",
-			"cloudflareTokenMask":   maskSecret(s.cfg.Remote.CloudflareToken),
-			"cloudflareExposeDJ":    s.cfg.Remote.CloudflareExposeDJ,
-			"cloudflareExposeParty": s.cfg.Remote.CloudflareExposeParty,
-			"upnpEnabled":           s.cfg.Remote.UPnPEnabled,
-			"upnpExposeParty":       s.cfg.Remote.UPnPExposeParty,
-			"upnpExposeDJ":          s.cfg.Remote.UPnPExposeDJ,
-			"upnpExternalParty":     s.cfg.Remote.UPnPExternalParty,
-			"upnpExternalDJ":        s.cfg.Remote.UPnPExternalDJ,
-			"upnpGatewayOverride":   s.cfg.Remote.UPnPGatewayOverride,
-			"requirePINOnRemote":    s.cfg.Remote.RequirePINOnRemote,
+			"cloudflareEnabled":      s.cfg.Remote.CloudflareEnabled,
+			"cloudflareMode":         s.cfg.Remote.CloudflareMode,
+			"cloudflarePublicDomain": s.cfg.Remote.CloudflarePublicDomain,
+			"hasCloudflareToken":     strings.TrimSpace(s.cfg.Remote.CloudflareToken) != "",
+			"cloudflareTokenMask":    maskSecret(s.cfg.Remote.CloudflareToken),
+			"publicPartyAccess":      s.cfg.Remote.PublicPartyAccess,
+			"playerURLAccess":        s.cfg.Remote.PlayerURLAccess,
+			"radioDJURLAccess":       s.cfg.Remote.RadioDJURLAccess,
+			"allowUserLogin":         s.cfg.Remote.AllowUserLogin,
+			"allowPINLogin":          s.cfg.Remote.AllowPINLogin,
+			"cloudflareExposeDJ":     s.cfg.Remote.CloudflareExposeDJ,
+			"cloudflareExposeParty":  s.cfg.Remote.CloudflareExposeParty,
+			"upnpEnabled":            s.cfg.Remote.UPnPEnabled,
+			"upnpExposeParty":        s.cfg.Remote.UPnPExposeParty,
+			"upnpExposeDJ":           s.cfg.Remote.UPnPExposeDJ,
+			"upnpExternalParty":      s.cfg.Remote.UPnPExternalParty,
+			"upnpExternalDJ":         s.cfg.Remote.UPnPExternalDJ,
+			"upnpGatewayOverride":    s.cfg.Remote.UPnPGatewayOverride,
+			"requirePINOnRemote":     s.cfg.Remote.RequirePINOnRemote,
 		},
 		"dlna":      s.cfg.DLNA,
 		"libraries": s.cfg.Libraries,

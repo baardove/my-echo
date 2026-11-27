@@ -20,8 +20,8 @@ import (
 )
 
 // Hub manages continuous live HTTP/ICY MP3 radio streams for Live DJ Radio (/stream/dj.mp3)
-// and Party Mode (/stream/party.mp3), enabling DLNA speakers, AVRs, TVs, VLC, and remote players
-// to tune in directly. Encoding only runs while at least one listener is connected (0% idle CPU).
+// and Party Mode (/stream/party.mp3), enabling DLNA speakers, AVRs, TVs, VLC, and remote URL-only
+// Radio DJ streaming players to tune in directly. Encoding only runs while at least one listener is connected (0% idle CPU).
 type Hub struct {
 	cfg   *config.Config
 	store *db.Store
@@ -41,16 +41,50 @@ type StreamStats struct {
 	PartyStreamURL string `json:"partyStreamURL"`
 }
 
+// RadioTrackInfo holds safe public metadata for one track in the Radio DJ streaming player.
+type RadioTrackInfo struct {
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Artist      string  `json:"artist"`
+	Album       string  `json:"album"`
+	Year        *int    `json:"year,omitempty"`
+	Duration    float64 `json:"duration"`
+	ArtworkHash string  `json:"artworkHash,omitempty"`
+	StartedAt   string  `json:"startedAt,omitempty"`
+}
+
+// RadioNowPlaying is the scoped read-only status snapshot consumed by the URL-only Radio DJ streaming player.
+type RadioNowPlaying struct {
+	ServerName   string           `json:"serverName"`
+	StationName  string           `json:"stationName"`
+	ProfileID    string           `json:"profileId,omitempty"`
+	ProfileName  string           `json:"profileName,omitempty"`
+	Persona      string           `json:"persona,omitempty"`
+	VoiceName    string           `json:"voiceName,omitempty"`
+	IsLive       bool             `json:"isLive"`
+	IsSpeaking   bool             `json:"isSpeaking"`
+	BreakKind    string           `json:"breakKind,omitempty"`
+	DJScript     string           `json:"djScript,omitempty"`
+	Listeners    int              `json:"listeners"`
+	CurrentTrack *RadioTrackInfo  `json:"currentTrack,omitempty"`
+	UpNext       []RadioTrackInfo `json:"upNext"`
+	UpdatedAt    string           `json:"updatedAt"`
+}
+
 type channel struct {
 	name string
 	hub  *Hub
 
-	mu         sync.RWMutex
-	clients    map[chan []byte]struct{}
-	running    bool
-	nowPlaying string
-	cancel     context.CancelFunc
-	idleTimer  *time.Timer
+	mu           sync.RWMutex
+	clients      map[chan []byte]struct{}
+	running      bool
+	nowPlaying   string
+	isSpeaking   bool
+	breakKind    string
+	djScript     string
+	currentTrack *RadioTrackInfo
+	cancel       context.CancelFunc
+	idleTimer    *time.Timer
 }
 
 func NewHub(cfg *config.Config, store *db.Store, djEng *dj.Engine, partyEng *party.Engine) *Hub {
@@ -85,12 +119,117 @@ func (h *Hub) Stats() StreamStats {
 	}
 }
 
+// RadioStatus returns safe, synchronized live metadata for the URL-only Radio DJ streaming player.
+func (h *Hub) RadioStatus() RadioNowPlaying {
+	station := strings.TrimSpace(h.cfg.DJ.RadioStationName)
+	if station == "" {
+		station = "Echo FM"
+	}
+
+	h.djChan.mu.RLock()
+	listeners := len(h.djChan.clients)
+	isLive := h.djChan.running && listeners > 0
+	isSpeaking := h.djChan.isSpeaking
+	breakKind := h.djChan.breakKind
+	djScript := h.djChan.djScript
+	var curCopy *RadioTrackInfo
+	if h.djChan.currentTrack != nil {
+		cp := *h.djChan.currentTrack
+		curCopy = &cp
+	}
+	h.djChan.mu.RUnlock()
+
+	out := RadioNowPlaying{
+		ServerName:   h.cfg.ServerName,
+		StationName:  station,
+		Persona:      h.cfg.DJ.Persona,
+		VoiceName:    h.cfg.DJ.VoiceName,
+		IsLive:       isLive,
+		IsSpeaking:   isSpeaking,
+		BreakKind:    breakKind,
+		DJScript:     djScript,
+		Listeners:    listeners,
+		CurrentTrack: curCopy,
+		UpNext:       []RadioTrackInfo{},
+		UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if h.djEng != nil {
+		st := h.djEng.State()
+		if strings.TrimSpace(st.StationName) != "" {
+			out.StationName = st.StationName
+		}
+		out.ProfileID = st.ProfileID
+		out.ProfileName = st.ProfileName
+		if st.Persona != "" {
+			out.Persona = st.Persona
+		}
+		if st.VoiceName != "" {
+			out.VoiceName = st.VoiceName
+		}
+		if len(st.Slots) > 0 {
+			idx := st.CurrentIndex
+			if idx < 0 || idx >= len(st.Slots) {
+				idx = 0
+			}
+			if out.CurrentTrack == nil {
+				tr := slotToRadioTrack(st.Slots[idx], "")
+				out.CurrentTrack = &tr
+			}
+			for i := idx + 1; i < len(st.Slots) && len(out.UpNext) < 4; i++ {
+				out.UpNext = append(out.UpNext, slotToRadioTrack(st.Slots[i], ""))
+			}
+		}
+	}
+	return out
+}
+
+func slotToRadioTrack(slot dj.DJSlot, startedAt string) RadioTrackInfo {
+	var art string
+	if slot.Track.ArtworkHash != nil {
+		art = *slot.Track.ArtworkHash
+	}
+	return RadioTrackInfo{
+		ID:          slot.Track.ID,
+		Title:       slot.Track.Title,
+		Artist:      slot.Track.Artist,
+		Album:       slot.Track.Album,
+		Year:        slot.Track.Year,
+		Duration:    slot.Track.Duration,
+		ArtworkHash: art,
+		StartedAt:   startedAt,
+	}
+}
+
 func (h *Hub) ServeDJStream(w http.ResponseWriter, r *http.Request) {
 	station := h.cfg.DJ.RadioStationName
+	if h.djEng != nil {
+		if st := h.djEng.State(); strings.TrimSpace(st.StationName) != "" {
+			station = st.StationName
+		}
+	}
 	if station == "" {
 		station = "My Echo DJ Radio"
 	}
 	h.djChan.serveHTTP(w, r, station+" · Live AI DJ")
+}
+
+// ServeDJM3U returns an .m3u playlist file pointing directly to the live Radio DJ MP3 stream
+// for VLC, Apple Music, Foobar2000, Sonos, WiiM, and car/mobile internet radio apps.
+func (h *Hub) ServeDJM3U(w http.ResponseWriter, r *http.Request, streamURL string) {
+	station := h.cfg.DJ.RadioStationName
+	if h.djEng != nil {
+		if st := h.djEng.State(); strings.TrimSpace(st.StationName) != "" {
+			station = st.StationName
+		}
+	}
+	if station == "" {
+		station = "My Echo DJ Radio"
+	}
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Content-Disposition", `inline; filename="echo-radio-dj.m3u"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1,%s · Live AI DJ\n%s\n", station, streamURL)
 }
 
 func (h *Hub) ServePartyStream(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +246,7 @@ func (c *channel) serveHTTP(w http.ResponseWriter, r *http.Request, icyName stri
 	w.Header().Set("Cache-Control", "no-store, no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Accept-Ranges", "none")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("transferMode.dlna.org", "Streaming")
 	w.Header().Set("contentFeatures.dlna.org", "DLNA.ORG_PN=MP3;DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000")
 	w.Header().Set("icy-name", icyName)
@@ -179,6 +319,10 @@ func (c *channel) unsubscribe(ch chan []byte) {
 				c.cancel = nil
 				c.running = false
 				c.nowPlaying = ""
+				c.isSpeaking = false
+				c.breakKind = ""
+				c.djScript = ""
+				c.currentTrack = nil
 			}
 			c.mu.Unlock()
 		})
@@ -204,53 +348,103 @@ func (c *channel) setNowPlaying(title string) {
 	c.mu.Unlock()
 }
 
+func (c *channel) setSpeakingState(speaking bool, kind, script string) {
+	c.mu.Lock()
+	c.isSpeaking = speaking
+	c.breakKind = kind
+	if script != "" {
+		c.djScript = script
+	}
+	c.mu.Unlock()
+}
+
+func (c *channel) setCurrentTrack(tr *RadioTrackInfo) {
+	c.mu.Lock()
+	c.currentTrack = tr
+	c.mu.Unlock()
+}
+
+type djBroadcastItem struct {
+	trackPath   string
+	voicePath   string
+	voiceKind   string
+	voiceScript string
+	label       string
+	normGainDB  float64
+	trackInfo   *RadioTrackInfo
+	advanceFn   func(ctx context.Context)
+}
+
 func (c *channel) runLoop(ctx context.Context) {
 	log.Printf("[broadcast] started live %s MP3 stream", c.name)
 	defer log.Printf("[broadcast] stopped idle %s MP3 stream", c.name)
 
 	for ctx.Err() == nil {
-		var trackPath, voicePath, label string
-		var normGainDB float64
-		var advanceFn func()
-
+		var item djBroadcastItem
 		if c.name == "dj" {
-			trackPath, voicePath, label, normGainDB, advanceFn = c.nextDJItem()
+			item = c.nextDJItem()
 		} else {
-			trackPath, voicePath, label, normGainDB, advanceFn = c.nextPartyItem()
+			tp, vp, lbl, gain, adv := c.nextPartyItem()
+			item = djBroadcastItem{
+				trackPath:  tp,
+				voicePath:  vp,
+				label:      lbl,
+				normGainDB: gain,
+				advanceFn: func(_ context.Context) {
+					if adv != nil {
+						adv()
+					}
+				},
+			}
 		}
 
-		if trackPath == "" {
-			// Stream gentle digital silence so DLNA receivers stay connected while queue populates
+		if item.trackPath == "" {
+			// Stream gentle digital silence so DLNA/radio receivers stay connected while queue populates
 			c.setNowPlaying("Standby — waiting for tracks")
+			c.setSpeakingState(false, "", "")
 			c.streamSilence(ctx, 2*time.Second)
 			continue
 		}
 
-		c.setNowPlaying(label)
-		if voicePath != "" {
-			// Stream the DJ voice break or guest voice intro cleanly ahead of the song
-			_ = c.streamFileAsMP3(ctx, voicePath, 0)
+		c.setNowPlaying(item.label)
+		if item.trackInfo != nil {
+			trCopy := *item.trackInfo
+			trCopy.StartedAt = time.Now().UTC().Format(time.RFC3339)
+			c.setCurrentTrack(&trCopy)
+		}
+
+		if item.voicePath != "" {
+			c.setSpeakingState(true, item.voiceKind, item.voiceScript)
+			_ = c.streamFileAsMP3(ctx, item.voicePath, 0)
+			c.setSpeakingState(false, "", "")
+		} else {
+			c.setSpeakingState(false, "", "")
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		_ = c.streamFileAsMP3(ctx, trackPath, normGainDB)
+		if item.trackInfo != nil {
+			trCopy := *item.trackInfo
+			trCopy.StartedAt = time.Now().UTC().Format(time.RFC3339)
+			c.setCurrentTrack(&trCopy)
+		}
+		_ = c.streamFileAsMP3(ctx, item.trackPath, item.normGainDB)
 		if ctx.Err() != nil {
 			return
 		}
-		if advanceFn != nil {
-			advanceFn()
+		if item.advanceFn != nil {
+			item.advanceFn(ctx)
 		}
 	}
 }
 
-func (c *channel) nextDJItem() (trackPath, voicePath, label string, normGainDB float64, advance func()) {
+func (c *channel) nextDJItem() djBroadcastItem {
 	if c.hub.djEng == nil {
-		return "", "", "", 0, nil
+		return djBroadcastItem{}
 	}
 	st := c.hub.djEng.State()
 	if len(st.Slots) == 0 {
-		// Automatically spin up the active DJ profile if a DLNA speaker tunes in while standby!
+		// Automatically spin up the active DJ profile when a URL-only radio player or DLNA speaker tunes in!
 		profID := c.hub.cfg.DJ.ActiveProfileID
 		if profID != "" {
 			st, _ = c.hub.djEng.CreateSession(dj.CreateSessionRequest{Source: "profile", Value: profID, Count: 12})
@@ -258,7 +452,7 @@ func (c *channel) nextDJItem() (trackPath, voicePath, label string, normGainDB f
 			st, _ = c.hub.djEng.CreateSession(dj.CreateSessionRequest{Source: "shuffle", Count: 12})
 		}
 		if len(st.Slots) == 0 {
-			return "", "", "", 0, nil
+			return djBroadcastItem{}
 		}
 	}
 	idx := st.CurrentIndex
@@ -272,37 +466,53 @@ func (c *channel) nextDJItem() (trackPath, voicePath, label string, normGainDB f
 		if nextIdx < len(st.Slots) {
 			c.hub.djEng.SetCurrentIndex(nextIdx)
 		}
-		return "", "", "", 0, nil
+		return djBroadcastItem{}
 	}
 
-	var vp string
+	var vp, vKind, vScript string
 	if slot.Bridge != nil && slot.Bridge.Status == dj.StatusReady {
 		if p, ok := c.hub.djEng.AudioPathForBreak(slot.Bridge.ID); ok {
 			vp = p
+			vKind = string(dj.BreakBridge)
+			vScript = slot.Bridge.Script
 		}
 	} else if slot.Intro != nil && slot.Intro.Status == dj.StatusReady {
 		if p, ok := c.hub.djEng.AudioPathForBreak(slot.Intro.ID); ok {
 			vp = p
+			vKind = string(dj.BreakIntro)
+			vScript = slot.Intro.Script
 		}
 	}
 
-	label = fmt.Sprintf("%s — %s", slot.Track.Artist, slot.Track.Title)
-	normGainDB = slot.Track.NormGainDB
-	advance = func() {
-		// If current slot has a trailing standalone outro, play it right after the track!
-		curState := c.hub.djEng.State()
-		if idx < len(curState.Slots) && curState.Slots[idx].Outro != nil && curState.Slots[idx].Outro.Status == dj.StatusReady {
-			if p, ok := c.hub.djEng.AudioPathForBreak(curState.Slots[idx].Outro.ID); ok {
-				_ = c.streamFileAsMP3(context.Background(), p, 0)
+	trInfo := slotToRadioTrack(slot, "")
+	return djBroadcastItem{
+		trackPath:   tp,
+		voicePath:   vp,
+		voiceKind:   vKind,
+		voiceScript: vScript,
+		label:       fmt.Sprintf("%s — %s", slot.Track.Artist, slot.Track.Title),
+		normGainDB:  slot.Track.NormGainDB,
+		trackInfo:   &trInfo,
+		advanceFn: func(ctx context.Context) {
+			// If current slot has a trailing standalone outro, play it right after the track!
+			curState := c.hub.djEng.State()
+			if idx < len(curState.Slots) && curState.Slots[idx].Outro != nil && curState.Slots[idx].Outro.Status == dj.StatusReady {
+				if p, ok := c.hub.djEng.AudioPathForBreak(curState.Slots[idx].Outro.ID); ok {
+					c.setSpeakingState(true, string(dj.BreakOutro), curState.Slots[idx].Outro.Script)
+					_ = c.streamFileAsMP3(ctx, p, 0)
+					c.setSpeakingState(false, "", "")
+				}
 			}
-		}
-		nextIdx := idx + 1
-		if nextIdx >= len(curState.Slots) {
-			nextIdx = 0
-		}
-		c.hub.djEng.SetCurrentIndex(nextIdx)
+			if ctx.Err() != nil {
+				return
+			}
+			nextIdx := idx + 1
+			if nextIdx >= len(curState.Slots) {
+				nextIdx = 0
+			}
+			c.hub.djEng.SetCurrentIndex(nextIdx)
+		},
 	}
-	return tp, vp, label, normGainDB, advance
 }
 
 func (c *channel) nextPartyItem() (trackPath, voicePath, label string, normGainDB float64, advance func()) {
