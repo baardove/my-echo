@@ -700,6 +700,59 @@ class NorwegianLidarrTests(unittest.TestCase):
             self.assertEqual(len(mock_state.posted_artists), 1)
             self.assertEqual(mock_state.posted_artists[0]["artistName"], "Kaizers Orchestra")
 
+    def test_nrk_ranked_webpage_parser_fixes_typos(self) -> None:
+        sample_html = """
+        <html><head><title>Tidenes beste norske band</title></head>
+        <body><article>
+          <h2>Tidenes beste norske band:</h2>
+          <p>1 Dum Dum Boys</p>
+          <p>7 Aha</p>
+          <p>10 Motorpsyhco</p>
+          <p>13 Vamp</p>
+          <p>32 Kaizers Orchestra</p>
+          <h2>Vinnere av premiepakker:</h2>
+          <p>1 Ola Nordmann</p>
+        </article></body></html>
+        """
+        title, lines = nl.WebPageArtistClient.extract_clean_lines(sample_html)
+        parsed = nl.WebPageArtistClient.parse_ranked_artists_from_lines(lines, page_title=title)
+        names = [a["name"] for a in parsed]
+        self.assertEqual(names, ["DumDum Boys", "a-ha", "Motorpsycho", "Vamp", "Kaizers Orchestra"])
+
+    def test_snl_taxonomy_parser_flips_last_first_and_skips_nav(self) -> None:
+        sample_snl = """
+        <html><head><title>Norsk pop og rock – Store norske leksikon</title></head>
+        <body>
+          <a href="https://snl.no/users/sign_in">Logg inn</a>
+          <a href="https://snl.no/.taxonomy/637">Musikk</a>
+          <a href="https://snl.no/a-ha">a-ha</a>
+          <a href="https://snl.no/Morten_Abel">Abel, Morten</a>
+          <a href="https://snl.no/%C3%85ge_Aleksandersen">Aleksandersen, Åge</a>
+          <a href="https://snl.no/Alex_-_sanger">Alex (sanger)</a>
+          <a href="https://snl.no/Ane_Brun">Ane Brun</a>
+        </body></html>
+        """
+        parsed = nl.WebPageArtistClient.parse_snl_taxonomy_html(sample_snl, page_title="Norsk pop og rock")
+        names = [a["name"] for a in parsed]
+        self.assertEqual(names, ["a-ha", "Morten Abel", "Åge Aleksandersen", "Alex", "Ane Brun"])
+
+    def test_life_in_norway_bold_lead_parser(self) -> None:
+        sample_html = """
+        <html><body><article>
+          <p><strong>A note to everyone in the comments</strong> — welcome!</p>
+          <h2>Pop</h2>
+          <p><strong>Astrid S.</strong> Pop singer from Berkåk.</p>
+          <p><strong>Susanne Sundfør.</strong> Acclaimed vocalist.</p>
+          <h2>Rock</h2>
+          <p><strong>Raga Rockers.</strong> Legendary Oslo rock band.</p>
+          <p><strong>Seigmen.</strong> Alternative rock icons.</p>
+        </article></body></html>
+        """
+        parsed = nl.WebPageArtistClient.parse_bold_lead_artists_html(sample_html, page_title="Famous Norwegian Bands")
+        self.assertEqual([a["name"] for a in parsed], ["Astrid S", "Susanne Sundfør", "Raga Rockers", "Seigmen"])
+        self.assertEqual(parsed[0]["genre"], "Pop")
+        self.assertEqual(parsed[2]["genre"], "Rock")
+
 
 if __name__ == "__main__":
     unittest.main()

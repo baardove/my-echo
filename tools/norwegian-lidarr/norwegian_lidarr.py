@@ -1337,8 +1337,261 @@ class SpotifyPlaylistArtistClient:
         }
 
 
+WEB_PAGE_TYPO_FIXES: Dict[str, str] = {
+    "motorpsyhco": "Motorpsycho",
+    "aha": "a-ha",
+    "dum dum boys": "DumDum Boys",
+    "big bang": "Bigbang",
+}
+
+
+class WebPageArtistClient:
+    """Zero-dependency HTML article/chart artist list extractor (works on NRK lists, blogs, etc.)."""
+
+    def __init__(self, timeout: float = 15.0):
+        self.timeout = timeout
+
+    @staticmethod
+    def extract_clean_lines(html_text: str) -> Tuple[str, List[str]]:
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.S | re.I)
+        page_title = re.sub(r"\s+", " ", html.unescape(title_m.group(1))).strip() if title_m else "Web Article"
+
+        # Prefer <article> or <main> if present to avoid site navigation noise
+        art_m = re.search(r"<article\b[^>]*>([\s\S]*?)</article>", html_text, re.I)
+        body = art_m.group(1) if art_m else html_text
+        body = re.sub(r"<(?:script|style|noscript|svg|nav|header|footer|aside)\b[^>]*>[\s\S]*?</(?:script|style|noscript|svg|nav|header|footer|aside)>", " ", body, flags=re.I)
+        body = re.sub(r"<(?:br|p|div|li|h[1-6]|tr)[^>]*>", "\n", body, flags=re.I)
+        text = html.unescape(re.sub(r"<[^>]+>", "", body))
+        lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines()]
+        lines = [ln for ln in lines if ln]
+        return page_title, lines
+
+    @staticmethod
+    def parse_ranked_artists_from_lines(lines: List[str], page_title: str = "Web Article", max_artists: int = 150) -> List[Dict[str, str]]:
+        # Extract numbered/ranked list entries like "1 Dum Dum Boys", "13. Vamp", "34) Hellbillies"
+        ranked_re = re.compile(r"^(\d{1,3})(?:[\.\):]\s*|\s+)(.+)$")
+        stop_headings = ("vinnere av", "relaterte saker", "les også", "kommentarer", "deling", "publisert")
+        out: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        started = False
+        cap = max(1, min(250, int(max_artists)))
+
+        for ln in lines:
+            low = ln.lower()
+            if started and any(low.startswith(s) for s in stop_headings):
+                break
+            m = ranked_re.match(ln)
+            if not m:
+                continue
+            rank = int(m.group(1))
+            if rank <= 0 or rank > 500:
+                continue
+            raw_name = m.group(2).strip(" -–—·:;,")
+            if not raw_name or len(raw_name) > 75:
+                continue
+            # Skip date/time or sentence-like lines (e.g. "12. mai 2024", "10 timer siden")
+            if re.match(r"^(?:jan|feb|mar|apr|mai|jun|jul|aug|sep|okt|nov|des|timer|minutter|dager|år)\b", raw_name, re.I):
+                continue
+            if raw_name.count(" ") >= 7:
+                continue
+            started = True
+            fixed = WEB_PAGE_TYPO_FIXES.get(raw_name.lower(), raw_name)
+            key = normalize_match_key(fixed)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                {
+                    "name": fixed,
+                    "origin": "Norway",
+                    "genre": "",
+                    "era": "",
+                    "audience": "Norwegian",
+                    "reason": f"#{rank} on {page_title}",
+                }
+            )
+            if len(out) >= cap:
+                break
+        return out
+
+    @staticmethod
+    def parse_snl_taxonomy_html(html_text: str, page_title: str = "Store norske leksikon", max_artists: int = 250) -> List[Dict[str, str]]:
+        # SNL taxonomy pages list encyclopedic entries as <a href="https://snl.no/Slug">Label</a>
+        # where person names are often formatted "Last, First" (e.g. "Aleksandersen, Åge")
+        skip_prefixes = ("/users/", "/.taxonomy/", "/.search", "/om-", "/om_", "/kontakt", "/personvern", "/hjelp")
+        skip_labels = {"logg inn", "hele artikkelen", "norsk pop og rock", "populærmusikk", "pop og rock", "musikk", "kunst og estetikk", "forfattere", "redaksjon"}
+        link_re = re.compile(r'<a[^>]+href="(https://snl\.no/[^"#?]+|/[^"#?]+)"[^>]*>(.*?)</a>', re.S | re.I)
+
+        out: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        cap = max(1, min(400, int(max_artists)))
+
+        for href, raw_label in link_re.findall(html_text):
+            path = urllib.parse.urlparse(href).path
+            if not path or path == "/" or any(path.lower().startswith(p) for p in skip_prefixes):
+                continue
+            if "/" in path.strip("/"):
+                continue
+            label = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", raw_label))).strip()
+            if not label or len(label) > 75 or label.lower() in skip_labels:
+                continue
+            if label.lower().startswith(("se også", "les mer", "kategori", "liste over")):
+                continue
+            # Clean trailing disambiguation like "Alex (sanger)" or "Vamp (musikkgruppe)"
+            cleaned = clean_wikipedia_artist_title(label) or label
+            # Flip "Last, First" -> "First Last" when there is a single comma and no "og"/"&"
+            if cleaned.count(",") == 1 and "&" not in cleaned:
+                last_part, first_part = [p.strip() for p in cleaned.split(",", 1)]
+                if last_part and first_part and len(first_part.split()) <= 3 and len(last_part.split()) <= 2:
+                    cleaned = f"{first_part} {last_part}"
+            key = normalize_match_key(cleaned)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                {
+                    "name": cleaned,
+                    "origin": "Norway",
+                    "genre": "Norsk pop og rock",
+                    "era": "",
+                    "audience": "Norwegian",
+                    "reason": f"From {page_title} (snl.no)",
+                }
+            )
+            if len(out) >= cap:
+                break
+        return out
+
+    @staticmethod
+    def parse_bold_lead_artists_html(html_text: str, page_title: str = "Web Article", max_artists: int = 150) -> List[Dict[str, str]]:
+        """Extract artists formatted as bold paragraph/list lead-ins like '<p><strong>Röyksopp.</strong> ...'."""
+        art_m = re.search(r"<article\b[^>]*>([\s\S]*?)</article>", html_text, re.I)
+        body = art_m.group(1) if art_m else html_text
+        # Walk <h2> headings (for genre context) and <p>/<li> leading <strong>/<b> tags
+        token_re = re.compile(
+            r"<h2[^>]*>(.*?)</h2>|<(?:p|li)[^>]*>\s*<(?:strong|b)[^>]*>(.*?)</(?:strong|b)>",
+            re.S | re.I,
+        )
+        skip_exact = {"note", "update", "selection", "not", "edit", "conclusion", "summary", "contents", "sources"}
+        out: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        current_section = ""
+        cap = max(1, min(250, int(max_artists)))
+
+        for h2_raw, bold_raw in token_re.findall(body):
+            if h2_raw:
+                sec = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", h2_raw))).strip()
+                if sec and len(sec) < 60:
+                    current_section = sec
+                continue
+            if not bold_raw:
+                continue
+            label = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", bold_raw))).strip()
+            label = label.rstrip(".:;–—- ").strip()
+            if not label or len(label) < 2 or len(label) > 55:
+                continue
+            if label.lower() in skip_exact or label.count(" ") >= 5:
+                continue
+            if label.lower().startswith(("a note ", "read more", "related ", "click here", "about ")):
+                continue
+            fixed = WEB_PAGE_TYPO_FIXES.get(label.lower(), label)
+            key = normalize_match_key(fixed)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                {
+                    "name": fixed,
+                    "origin": "Norway",
+                    "genre": current_section,
+                    "era": "",
+                    "audience": "",
+                    "reason": f"Featured on {page_title}" + (f" ({current_section})" if current_section else ""),
+                }
+            )
+            if len(out) >= cap:
+                break
+        return out
+
+    def fetch_artists(
+        self,
+        page_url: str,
+        *,
+        ai_client: Optional[AIDiscoveryClient] = None,
+        ai_cfg: Optional[Dict[str, Any]] = None,
+        max_artists: int = 120,
+    ) -> Dict[str, Any]:
+        url = normalize_url(page_url)
+        if not url:
+            raise AIDiscoveryError("Paste a valid public web page URL (e.g. NRK or SNL URL).")
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                html_text = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:
+                raise AIDiscoveryError(
+                    f"This website blocked automated requests (HTTP 403). Open it in your browser, copy the artist list, and paste it into '📋 Paste Artist Names' below.",
+                    403,
+                )
+            raise AIDiscoveryError(f"Web page HTTP {exc.code}: {exc.reason}", exc.code)
+        except urllib.error.URLError as exc:
+            raise AIDiscoveryError(f"Unable to reach {url}: {exc.reason}", 502)
+
+        page_title, lines = self.extract_clean_lines(html_text)
+        artists: List[Dict[str, str]] = []
+        parsed_host = urllib.parse.urlparse(url).netloc.lower()
+        if "snl.no" in parsed_host and "/.taxonomy/" in url.lower():
+            artists = self.parse_snl_taxonomy_html(html_text, page_title=page_title, max_artists=max_artists)
+        if not artists:
+            artists = self.parse_ranked_artists_from_lines(lines, page_title=page_title, max_artists=max_artists)
+        if len(artists) < 3:
+            bold_hits = self.parse_bold_lead_artists_html(html_text, page_title=page_title, max_artists=max_artists)
+            if len(bold_hits) > len(artists):
+                artists = bold_hits
+
+        # If ranked parser found fewer than 3 artists AND an AI model is configured, ask the AI model to extract artists from the article text
+        if len(artists) < 3 and ai_client and ai_cfg:
+            prov = str(ai_cfg.get("aiProvider") or "gemini").lower()
+            has_ai = (prov == "ollama") or bool(ai_cfg.get("aiApiKey"))
+            if has_ai:
+                excerpt = "\n".join(lines)[:14000]
+                raw = ai_client._call_chat(
+                    provider=prov,
+                    model=str(ai_cfg.get("aiModel") or AI_DEFAULT_MODELS.get(prov, "gemini-2.5-flash")),
+                    api_key=str(ai_cfg.get("aiApiKey") or ""),
+                    base_url=str(ai_cfg.get("aiBaseUrl") or ""),
+                    system_prompt=(
+                        "Extract all real musical artists/bands mentioned in the article text below. "
+                        "Fix obvious spelling typos (e.g. 'Motorpsyhco' -> 'Motorpsycho', 'Aha' -> 'a-ha'). "
+                        'Return ONLY JSON: {"artists": [{"name": "Artist Name", "origin": "Norway", "genre": "", "audience": "Norwegian", "reason": "Mentioned in article"}]}'
+                    ),
+                    user_prompt=f"Article title: {page_title}\n\n{excerpt}",
+                    expect_json=True,
+                )
+                artists = parse_ai_artist_suggestions(raw, max_items=max_artists)
+
+        if not artists:
+            raise AIDiscoveryError(
+                "Could not automatically detect a numbered artist list on this page. Configure an AI Model in ⚙ Settings to extract artists from any article, or copy & paste the names below.",
+                422,
+            )
+
+        return {
+            "pageTitle": page_title,
+            "url": url,
+            "artists": artists,
+        }
+
+
 class NorwegianLidarrService:
-    """Core application service coordinating MusicBrainz, Lidarr, AI Discovery, Wikipedia, Spotify, and Echo Server."""
+    """Core application service coordinating MusicBrainz, Lidarr, AI Discovery, Wikipedia, Spotify, Web Articles, and Echo Server."""
 
     def __init__(
         self,
@@ -1347,12 +1600,14 @@ class NorwegianLidarrService:
         ai_client: Optional[AIDiscoveryClient] = None,
         wiki_client: Optional[NorwegianWikipediaClient] = None,
         spotify_client: Optional[SpotifyPlaylistArtistClient] = None,
+        webpage_client: Optional[WebPageArtistClient] = None,
     ):
         self.store = store
         self.mb = mb_client or MusicBrainzClient()
         self.ai = ai_client or AIDiscoveryClient()
         self.wiki = wiki_client or NorwegianWikipediaClient()
         self.spotify = spotify_client or SpotifyPlaylistArtistClient()
+        self.webpage = webpage_client or WebPageArtistClient()
         self._artists_cache_lock = threading.Lock()
         self._artists_cache_ts = 0.0
         self._artists_cache: List[Dict[str, Any]] = []
@@ -2727,6 +2982,42 @@ class NorwegianLidarrService:
             max_items=max(1, min(200, int(limit))),
         )
 
+    def start_webpage_import_job(
+        self,
+        *,
+        page_url: str,
+        limit: int = 100,
+        exclude_existing: bool = True,
+        auto_add: bool = False,
+        monitor_mode: Optional[str] = None,
+        search_missing: bool = True,
+    ) -> Dict[str, Any]:
+        clean = normalize_url(page_url)
+        if not clean:
+            raise AIDiscoveryError("Paste a valid public web page URL (e.g. NRK article URL).")
+        cap = max(1, min(200, int(limit)))
+        host = urllib.parse.urlparse(clean).netloc or "Web Page"
+
+        def fetcher() -> List[Dict[str, str]]:
+            res = self.webpage.fetch_artists(
+                clean,
+                ai_client=self.ai,
+                ai_cfg=dict(self.store.config),
+                max_artists=min(250, cap * 2 if exclude_existing else cap),
+            )
+            return list(res.get("artists") or [])
+
+        return self.start_source_import_job(
+            source_kind="webpage",
+            label=f"Web Page ({host})",
+            fetcher=fetcher,
+            exclude_existing=exclude_existing,
+            auto_add=auto_add,
+            monitor_mode=monitor_mode,
+            search_missing=search_missing,
+            max_items=cap,
+        )
+
 
 def _queue_phase(q: Dict[str, Any], messages: List[str]) -> str:
     st = str(q.get("status") or "").lower()
@@ -3079,6 +3370,18 @@ def build_handler(service: NorwegianLidarrService):
                 if path == "/api/sources/paste":
                     job = service.start_pasted_list_import_job(
                         raw_text=str(body.get("text") or ""),
+                        limit=_safe_int(body.get("limit")) or 100,
+                        exclude_existing=bool(body.get("excludeExisting", True)),
+                        auto_add=bool(body.get("autoAdd", False)),
+                        monitor_mode=body.get("monitorMode"),
+                        search_missing=bool(body.get("searchMissing", True)),
+                    )
+                    self._send_json(HTTPStatus.ACCEPTED, job)
+                    return
+
+                if path == "/api/sources/webpage":
+                    job = service.start_webpage_import_job(
+                        page_url=str(body.get("url") or ""),
                         limit=_safe_int(body.get("limit")) or 100,
                         exclude_existing=bool(body.get("excludeExisting", True)),
                         auto_add=bool(body.get("autoAdd", False)),
@@ -3526,6 +3829,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <button type="button" class="good" id="btnSpotifyFetchAndAdd" onclick="startSpotifyImport(true)">🚀 Extract &amp; Start Lidarr Searches</button>
         </div>
 
+        <div style="font-size:12px;font-weight:650;color:#fde68a;margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--border)">📰 Article / Encyclopedia URL (NRK, Store norske leksikon, etc.)</div>
+        <div class="chips" id="webPresetChips" style="margin:0 0 6px">
+          <button type="button" class="chip active" data-url="https://www.nrk.no/kultur/tidenes-beste-norske-band_artist-1.1451178">NRK: Tidenes beste norske band</button>
+          <button type="button" class="chip" data-url="https://snl.no/.taxonomy/10420">SNL: Norsk pop og rock (240+)</button>
+          <button type="button" class="chip" data-url="https://www.lifeinnorway.net/famous-norwegian-bands/">Life in Norway: Famous Bands</button>
+        </div>
+        <div class="search-row">
+          <input id="webArticleUrl" value="https://www.nrk.no/kultur/tidenes-beste-norske-band_artist-1.1451178" placeholder="Paste an NRK, SNL (.taxonomy), or ranked article URL" />
+        </div>
+        <div class="ai-actions">
+          <button type="button" class="primary" id="btnWebFetch" onclick="startWebpageImport(false)">📰 Extract Artists from URL</button>
+          <button type="button" class="good" id="btnWebFetchAndAdd" onclick="startWebpageImport(true)">🚀 Extract &amp; Start Lidarr Searches</button>
+        </div>
+
         <div style="font-size:12px;font-weight:650;color:#cbd5e1;margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--border)">📋 Paste Artist Names (e.g. copied from AllMusic or any list)</div>
         <textarea id="pasteArtistList" style="min-height:54px" placeholder="Paste artist names (one per line or comma-separated) — e.g. copied from AllMusic Norway birthplace list…"></textarea>
         <div class="ai-actions">
@@ -3960,6 +4277,15 @@ document.getElementById("wikiCatChips").addEventListener("click", (ev) => {
   btn.classList.toggle("active");
 });
 
+// Web article / SNL preset chips
+document.getElementById("webPresetChips").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".chip");
+  if (!btn) return;
+  document.querySelectorAll("#webPresetChips .chip").forEach(c => c.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("webArticleUrl").value = btn.dataset.url || "";
+});
+
 // AI preset chips
 document.getElementById("aiPresetChips").addEventListener("click", (ev) => {
   const btn = ev.target.closest(".chip");
@@ -3970,7 +4296,7 @@ document.getElementById("aiPresetChips").addEventListener("click", (ev) => {
 });
 
 function setAiBusy(busy) {
-  ["btnAiDiscover", "btnAiDiscoverAndAdd", "btnWikiFetch", "btnWikiFetchAndAdd", "btnSpotifyFetch", "btnSpotifyFetchAndAdd", "btnPasteFetch", "btnPasteFetchAndAdd"].forEach(id => {
+  ["btnAiDiscover", "btnAiDiscoverAndAdd", "btnWikiFetch", "btnWikiFetchAndAdd", "btnSpotifyFetch", "btnSpotifyFetchAndAdd", "btnWebFetch", "btnWebFetchAndAdd", "btnPasteFetch", "btnPasteFetchAndAdd"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.disabled = busy;
   });
@@ -4067,6 +4393,26 @@ async function startPasteImport(autoAdd) {
       searchMissing: document.getElementById("searchOnAdd").checked,
     },
     "Verifying pasted artist list on MusicBrainz…"
+  );
+}
+
+async function startWebpageImport(autoAdd) {
+  const url = document.getElementById("webArticleUrl").value.trim();
+  if (!url) {
+    showToast("Paste a web article URL first (e.g. NRK).", 4500);
+    return;
+  }
+  await _launchDiscoveryJob(
+    "/api/sources/webpage",
+    {
+      url,
+      limit: 100,
+      excludeExisting: document.getElementById("wikiExcludeExisting").checked,
+      autoAdd: !!autoAdd,
+      monitorMode: document.getElementById("monitorMode").value,
+      searchMissing: document.getElementById("searchOnAdd").checked,
+    },
+    "Extracting ranked Norwegian artists from article URL…"
   );
 }
 

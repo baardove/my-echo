@@ -4,9 +4,10 @@ A simple, zero-dependency, standalone Python 3 web app for searching Norwegian a
 
 ## Features
 
-- **📚 Norwegian Wikipedia & Spotify Playlist Sources (No API Key Required):**
+- **📚 Norwegian Wikipedia, Spotify, NRK & SNL Sources (No API Key Required):**
   - Pull artists directly from `no.wikipedia.org` categories (`Kategori:Norske sangere`, `Kategori:Norske musikkgrupper`, `Kategori:Norske popgrupper`, `Kategori:Norske rockegrupper`, `Kategori:Norske visesangere`, `Kategori:Norske hiphopgrupper`, etc.) with optional subcategory crawling and name filtering.
-  - Extract every unique artist from any public Spotify playlist URL (e.g. `https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi`).
+  - Extract every unique artist from any public Spotify playlist URL (pre-seeded with `https://open.spotify.com/playlist/6KvurbFc68DTA8gO4tOZsi`).
+  - Extract ranked & encyclopedic artist lists directly from **NRK** (`https://www.nrk.no/kultur/tidenes-beste-norske-band_artist-1.1451178`) and **Store norske leksikon** (`https://snl.no/.taxonomy/10420`).
   - Paste any custom list of artist names (e.g. copied from AllMusic or a chart) to verify and batch-add.
   - Automatically skips artists already in Lidarr and offers 1-click **🚀 Fetch & Start Lidarr Searches** to add all new matches and immediately trigger Lidarr album searches.
 - **✨ AI Model Discovery & Auto-Search (Gemini, OpenAI/Compatible, or Local Ollama):** Describe the Norwegian artists you want in plain English or Norwegian (or click a preset like *Classic Norsk Rock*, *Viser & Folk*, *Trønderrock*, *Norsk Hip-Hop*, *Bergen Wave*), choose an audience focus (*Norwegian domestic* vs *International*), automatically skip artists already in your Lidarr library, verify every suggestion on MusicBrainz, and either review them or click **🚀 Find & Start Lidarr Searches**.
