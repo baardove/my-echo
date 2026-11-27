@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,6 +101,7 @@ type SharedTrackStats struct {
 	UserPlayCount    int        `json:"userPlayCount"`
 	LastPlayedAt     *time.Time `json:"lastPlayedAt,omitempty"`
 	UserRating       *int       `json:"userRating,omitempty"`
+	RatingUpdatedAt  *time.Time `json:"ratingUpdatedAt,omitempty"`
 	OnlinePopularity *int       `json:"onlinePopularity,omitempty"`
 	OnlinePlayCount  *int       `json:"onlinePlayCount,omitempty"`
 	OnlineListeners  *int       `json:"onlineListeners,omitempty"`
@@ -774,6 +776,28 @@ func (s *Store) ListTrackStats() ([]SharedTrackStats, error) {
 	return out, nil
 }
 
+func effectiveRatingUnix(s SharedTrackStats) int64 {
+	if s.RatingUpdatedAt != nil && s.RatingUpdatedAt.Unix() > 0 {
+		return s.RatingUpdatedAt.Unix()
+	}
+	if !s.UpdatedAt.IsZero() && s.UpdatedAt.Unix() > 0 {
+		return s.UpdatedAt.Unix()
+	}
+	return 0
+}
+
+func effectiveRatingTime(s SharedTrackStats) *time.Time {
+	if s.RatingUpdatedAt != nil && s.RatingUpdatedAt.Unix() > 0 {
+		t := s.RatingUpdatedAt.UTC()
+		return &t
+	}
+	if !s.UpdatedAt.IsZero() && s.UpdatedAt.Unix() > 0 {
+		t := s.UpdatedAt.UTC()
+		return &t
+	}
+	return nil
+}
+
 func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -787,27 +811,109 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 		}
 	}()
 	for _, item := range incoming {
+		if item.TrackID == "" {
+			continue
+		}
+		if item.UserRating != nil {
+			if *item.UserRating <= 0 {
+				item.UserRating = nil
+			} else if *item.UserRating > 5 {
+				r := 5
+				item.UserRating = &r
+			}
+		}
+		if item.UserPlayCount < 0 {
+			item.UserPlayCount = 0
+		}
+
+		merged := item
 		var existingRaw string
 		if scanErr := tx.QueryRow(`SELECT json FROM track_stats WHERE track_id = ?`, item.TrackID).Scan(&existingRaw); scanErr == nil {
 			var cur SharedTrackStats
 			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
-				if cur.UserPlayCount > item.UserPlayCount {
-					item.UserPlayCount = cur.UserPlayCount
+				// 1. Play count: monotonic max
+				if cur.UserPlayCount > merged.UserPlayCount {
+					merged.UserPlayCount = cur.UserPlayCount
 				}
-				if !cur.UpdatedAt.IsZero() && item.UpdatedAt.Before(cur.UpdatedAt) {
-					item.UserRating = cur.UserRating
-					item.UpdatedAt = cur.UpdatedAt
+				// 2. Last played timestamp: monotonic max
+				if cur.LastPlayedAt != nil && (merged.LastPlayedAt == nil || cur.LastPlayedAt.Unix() > merged.LastPlayedAt.Unix()) {
+					t := cur.LastPlayedAt.UTC()
+					merged.LastPlayedAt = &t
+				}
+				// 3. Personal rating: independent whole-second LWW (untouched incoming never clobbers an existing rating)
+				curRateSec := effectiveRatingUnix(cur)
+				inRateSec := effectiveRatingUnix(item)
+				if curRateSec > inRateSec {
+					merged.UserRating = cur.UserRating
+					merged.RatingUpdatedAt = effectiveRatingTime(cur)
+				} else if inRateSec > curRateSec {
+					merged.UserRating = item.UserRating
+					merged.RatingUpdatedAt = effectiveRatingTime(item)
+				} else if curRateSec > 0 {
+					// Tie at same second: prefer non-nil rating
+					if merged.UserRating == nil && cur.UserRating != nil {
+						merged.UserRating = cur.UserRating
+					}
+					merged.RatingUpdatedAt = effectiveRatingTime(cur)
+				} else {
+					merged.RatingUpdatedAt = nil
+				}
+				// 4. Online popularity bundle: newest onlineFetchedAt wins; never wipe existing with nil
+				if cur.OnlinePopularity != nil {
+					if merged.OnlinePopularity == nil {
+						merged.OnlinePopularity = cur.OnlinePopularity
+						merged.OnlinePlayCount = cur.OnlinePlayCount
+						merged.OnlineListeners = cur.OnlineListeners
+						merged.OnlineSource = cur.OnlineSource
+						merged.OnlineFetchedAt = cur.OnlineFetchedAt
+					} else {
+						var curFetch, inFetch int64
+						if cur.OnlineFetchedAt != nil {
+							curFetch = cur.OnlineFetchedAt.Unix()
+						}
+						if merged.OnlineFetchedAt != nil {
+							inFetch = merged.OnlineFetchedAt.Unix()
+						}
+						if curFetch > inFetch {
+							merged.OnlinePopularity = cur.OnlinePopularity
+							merged.OnlinePlayCount = cur.OnlinePlayCount
+							merged.OnlineListeners = cur.OnlineListeners
+							merged.OnlineSource = cur.OnlineSource
+							merged.OnlineFetchedAt = cur.OnlineFetchedAt
+						} else if curFetch == inFetch {
+							if merged.OnlinePlayCount == nil {
+								merged.OnlinePlayCount = cur.OnlinePlayCount
+							}
+							if merged.OnlineListeners == nil {
+								merged.OnlineListeners = cur.OnlineListeners
+							}
+							if merged.OnlineSource == nil {
+								merged.OnlineSource = cur.OnlineSource
+							}
+							if merged.OnlineFetchedAt == nil {
+								merged.OnlineFetchedAt = cur.OnlineFetchedAt
+							}
+						}
+					}
 				}
 			}
+		} else {
+			merged.RatingUpdatedAt = effectiveRatingTime(item)
 		}
-		if item.UpdatedAt.IsZero() {
-			item.UpdatedAt = time.Now().UTC()
+
+		// Keep UpdatedAt aligned with RatingUpdatedAt (or Unix epoch 0 if rating was never touched)
+		// for 100% compatibility with older clients that compare UpdatedAt for ratings.
+		if merged.RatingUpdatedAt != nil && merged.RatingUpdatedAt.Unix() > 0 {
+			merged.UpdatedAt = merged.RatingUpdatedAt.UTC()
+		} else {
+			merged.UpdatedAt = time.Unix(0, 0).UTC()
 		}
-		raw, _ := json.Marshal(item)
+
+		raw, _ := json.Marshal(merged)
 		_, err = tx.Exec(`
 			INSERT INTO track_stats (track_id, updated_at, json) VALUES (?, ?, ?)
 			ON CONFLICT(track_id) DO UPDATE SET updated_at=excluded.updated_at, json=excluded.json
-		`, item.TrackID, item.UpdatedAt.Unix(), string(raw))
+		`, merged.TrackID, merged.UpdatedAt.Unix(), string(raw))
 		if err != nil {
 			return err
 		}
@@ -854,17 +960,25 @@ func (s *Store) MergeAlbumRatings(incoming []SharedAlbumRating) error {
 		}
 	}()
 	for _, item := range incoming {
+		item.AlbumKey = strings.ToLower(strings.TrimSpace(item.AlbumKey))
+		if item.AlbumKey == "" {
+			continue
+		}
 		var existingUpdated int64
 		if scanErr := tx.QueryRow(`SELECT updated_at FROM album_ratings WHERE album_key = ?`, item.AlbumKey).Scan(&existingUpdated); scanErr == nil {
 			if item.UpdatedAt.Unix() < existingUpdated {
 				continue
 			}
 		}
-		raw, _ := json.Marshal(item)
 		del := 0
-		if item.Deleted {
+		if item.Deleted || item.Rating <= 0 {
+			item.Deleted = true
+			item.Rating = 0
 			del = 1
+		} else if item.Rating > 5 {
+			item.Rating = 5
 		}
+		raw, _ := json.Marshal(item)
 		_, err = tx.Exec(`
 			INSERT INTO album_ratings (album_key, updated_at, deleted, json) VALUES (?, ?, ?, ?)
 			ON CONFLICT(album_key) DO UPDATE SET updated_at=excluded.updated_at, deleted=excluded.deleted, json=excluded.json
@@ -1160,7 +1274,9 @@ func (s *Store) SetTrackRating(trackID string, rating int) (SharedTrackStats, er
 		r := rating
 		item.UserRating = &r
 	}
-	item.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	item.RatingUpdatedAt = &now
+	item.UpdatedAt = now
 	raw, _ := json.Marshal(item)
 	_, err := s.sql.Exec(`
 		INSERT INTO track_stats (track_id, updated_at, json) VALUES (?, ?, ?)
