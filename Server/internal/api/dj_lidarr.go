@@ -10,6 +10,7 @@ import (
 
 	"github.com/baardove/my-echo/server/internal/config"
 	"github.com/baardove/my-echo/server/internal/dj"
+	"github.com/baardove/my-echo/server/internal/editorial"
 	"github.com/baardove/my-echo/server/internal/lidarr"
 )
 
@@ -27,18 +28,22 @@ func (s *Server) handleDJOptions(w http.ResponseWriter, r *http.Request) {
 	// Return top genres, smart analysis tags, eras, and DJ Radio profiles
 	genres := s.topLibraryGenres(24)
 	tags := s.topLibraryTags(24)
+	nationalities, audiences := s.topLibraryNationalitiesAndAudiences(30)
 	djCfg := s.cfg.DJ
 	config.NormalizeDJConfig(&djCfg)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ttsModels": dj.AvailableTTSModels(),
-		"llmModels": dj.AvailableLLMModels(),
-		"voices":    dj.AvailableVoices(),
-		"personas":  dj.AvailablePersonas(),
-		"languages": []string{"English", "Norwegian", "Auto"},
-		"eras":      []string{"1950s", "1960s", "1970s", "1980s", "1990s", "2000s", "2010s", "2020s"},
-		"genres":    genres,
-		"tags":      tags,
-		"profiles":  djCfg.Profiles,
+		"ttsModels":          dj.AvailableTTSModels(),
+		"llmModels":          dj.AvailableLLMModels(),
+		"voices":             dj.AvailableVoices(),
+		"personas":           dj.AvailablePersonas(),
+		"languages":          []string{"English", "Norwegian", "Auto"},
+		"eras":               []string{"1950s", "1960s", "1970s", "1980s", "1990s", "2000s", "2010s", "2020s"},
+		"genres":             genres,
+		"tags":               tags,
+		"nationalities":      nationalities,
+		"audiences":          audiences,
+		"nationalityPresets": editorial.CommonNationalityPresets,
+		"profiles":           djCfg.Profiles,
 	})
 }
 

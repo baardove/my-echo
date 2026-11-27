@@ -57,6 +57,8 @@ struct TVTrack: Identifiable, Codable, Hashable, Sendable {
     var discNumber: Int?
     var year: Int?
     var genre: String?
+    var artistNationality: String?
+    var audience: [String]?
     var duration: TimeInterval
     var format: String
     var fileExtension: String
@@ -153,12 +155,14 @@ struct TVAlbumEditorial: Identifiable, Codable, Hashable, Sendable {
     var albumSummary: String?
     var artistSummary: String?
     var artistImageURL: String?
+    var artistNationality: String?
+    var audience: [String]?
     var fetchedAt: Date
 
     var id: String { albumKey }
 
     var hasDisplayableContent: Bool {
-        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty
+        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || artistNationality != nil || !(audience ?? []).isEmpty
     }
 }
 
@@ -168,6 +172,8 @@ struct TVArtistEditorial: Identifiable, Codable, Hashable, Sendable {
     var fans: Int?
     var albumCount: Int?
     var imageURL: String?
+    var artistNationality: String?
+    var audience: [String]?
     var fetchedAt: Date
 
     var id: String { artistKey }

@@ -250,3 +250,85 @@ func TestIndexerShardsDeltasAndAPI(t *testing.T) {
 		t.Fatalf("unexpected party state: %+v", env)
 	}
 }
+
+func TestIncrementalRescanPicksUpDelayedFolderArtwork(t *testing.T) {
+	tmp := t.TempDir()
+	musicDir := filepath.Join(tmp, "music")
+	cfgDir := filepath.Join(tmp, "config")
+
+	albumDir := filepath.Join(musicDir, "Alan Walker", "Different World")
+	writeMinimalWAV(t, filepath.Join(albumDir, "01 - Faded.wav"), "Faded", "Alan Walker", "Different World")
+
+	cfg := &config.Config{
+		ConfigDir:      cfgDir,
+		ServerName:     "Test Echo Server",
+		PairingPIN:     "654321",
+		APIPort:        48721,
+		PartyHTTPPort:  53333,
+		PartyHTTPSPort: 53334,
+		ShardCount:     2,
+		MaxDeltaRevs:   50,
+		Libraries: []config.LibraryConfig{
+			{ID: "music", Name: "MUSIC", Path: musicDir, LegacyMacPrefix: "/Volumes/Media/MUSIC", ShardCount: 2},
+		},
+	}
+
+	store, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	artCache, err := artwork.NewCache(cfg.ArtworkDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshot.NewBuilder(cfg.ShardsDir(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := indexer.New(cfg, store, artCache, snap)
+
+	// 1. Initial scan before cover.jpg lands -> ArtworkHash is nil
+	sum1, err := idx.ScanLibrary(context.Background(), cfg.Libraries[0], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum1.Added != 1 || sum1.NewRevision != 1 {
+		t.Fatalf("expected 1 added rev 1, got %+v", sum1)
+	}
+	trackID := indexer.StableTrackID("/Volumes/Media/MUSIC/Alan Walker/Different World/01 - Faded.wav")
+	tr1, err := store.FindTrackByID(trackID)
+	if err != nil {
+		t.Fatalf("FindTrackByID before art: %v", err)
+	}
+	if tr1.ArtworkHash != nil {
+		t.Fatalf("expected nil artwork hash before cover.jpg arrives, got %v", *tr1.ArtworkHash)
+	}
+
+	// 2. Drop a valid 1x1 PNG as Cover.PNG (mixed case) without modifying the WAV file
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+		0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+		0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(filepath.Join(albumDir, "Cover.PNG"), tinyPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Incremental rescan MUST detect delayed folder art even though WAV size/mtime are unchanged
+	sum2, err := idx.ScanLibrary(context.Background(), cfg.Libraries[0], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Updated != 1 || sum2.NewRevision != 2 {
+		t.Fatalf("expected 1 updated rev 2 after delayed cover art, got %+v", sum2)
+	}
+	tr2, err := store.FindTrackByID(trackID)
+	if err != nil || tr2.ArtworkHash == nil || *tr2.ArtworkHash == "" {
+		t.Fatalf("expected populated ArtworkHash after delayed cover art, err=%v tr=%+v", err, tr2)
+	}
+}

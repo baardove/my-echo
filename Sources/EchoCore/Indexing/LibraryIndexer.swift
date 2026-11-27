@@ -103,14 +103,24 @@ public actor LibraryIndexer {
                let mod = vals.contentModificationDate,
                Int64(size) == cached.fileSize,
                abs(mod.timeIntervalSince(cached.modifiedAt)) < 1.5 {
-                var refreshed = cached
-                refreshed.isAvailable = true
-                if refreshed.addedAt == nil {
-                    refreshed.addedAt = [vals.addedToDirectoryDate, vals.creationDate, mod].compactMap { $0 }.max()
+                let artworkThumbExists: Bool
+                if let hash = cached.artworkHash {
+                    artworkThumbExists = FileManager.default.fileExists(atPath: artworkCache.thumbnailURL(for: hash).path)
+                } else {
+                    artworkThumbExists = false
                 }
-                resultTracks.append(refreshed)
-                unchanged += 1
-                continue
+                let needsArtRefresh = (cached.artworkHash == nil && AudioMetadataReader.hasFolderArtwork(in: url.deletingLastPathComponent()))
+                    || (cached.artworkHash != nil && !artworkThumbExists)
+                if !needsArtRefresh {
+                    var refreshed = cached
+                    refreshed.isAvailable = true
+                    if refreshed.addedAt == nil {
+                        refreshed.addedAt = [vals.addedToDirectoryDate, vals.creationDate, mod].compactMap { $0 }.max()
+                    }
+                    resultTracks.append(refreshed)
+                    unchanged += 1
+                    continue
+                }
             }
 
             if let parsed = await AudioMetadataReader.readTrack(at: url, sourceID: source.id, artworkCache: artworkCache) {

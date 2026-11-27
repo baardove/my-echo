@@ -212,12 +212,33 @@ func (idx *Indexer) ScanLibrary(ctx context.Context, lib config.LibraryConfig, s
 	var totalBytes int64
 	dirtyShardsSet := make(map[int]struct{})
 
+	dirHasFolderArt := make(map[string]bool)
 	for _, df := range discovered {
 		totalBytes += df.size
 		if cached, ok := existingByRel[df.relPath]; ok {
 			if cached.FileSize == df.size && math.Abs(df.modTime.Sub(cached.ModifiedAt).Seconds()) < 1.5 {
-				unchangedCount++
-				continue
+				// Re-parse if artwork was missing on first scan (e.g. Lidarr wrote cover.jpg after audio files)
+				// or if the cached thumbnail file is missing from Server's artwork cache.
+				needsArtRefresh := false
+				if cached.ArtworkHash == nil || *cached.ArtworkHash == "" {
+					dir := filepath.Dir(df.fullPath)
+					hasArt, checked := dirHasFolderArt[dir]
+					if !checked {
+						hasArt = len(FindFolderArtwork(dir)) > 0
+						dirHasFolderArt[dir] = hasArt
+					}
+					if hasArt {
+						needsArtRefresh = true
+					}
+				} else if idx.artCache != nil {
+					if _, statErr := os.Stat(idx.artCache.ThumbPath(*cached.ArtworkHash)); statErr != nil {
+						needsArtRefresh = true
+					}
+				}
+				if !needsArtRefresh {
+					unchangedCount++
+					continue
+				}
 			}
 		}
 		toParse = append(toParse, df)
@@ -459,6 +480,8 @@ func (idx *Indexer) buildTrackRecord(
 		DiscNumber:         meta.DiscNumber,
 		Year:               meta.Year,
 		Genre:              meta.Genre,
+		ArtistNationality:  meta.ArtistNationality,
+		Audience:           meta.Audience,
 		Duration:           meta.Duration,
 		SampleRate:         meta.SampleRate,
 		BitDepth:           meta.BitDepth,

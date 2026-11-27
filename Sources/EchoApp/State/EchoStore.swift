@@ -266,6 +266,10 @@ final class EchoStore {
     var searchQuery: String = ""
     /// Minimum star filter for global search (0 = off, 1...5 = at least X stars)
     var minStarRating: Int = 0
+    /// Optional Artist Nationality filter (empty = All)
+    var selectedNationalityFilter: String = ""
+    /// Optional Listener Audience filter (empty = All)
+    var selectedAudienceFilter: String = ""
     var trackSortOrder: TrackSortOrder = .library
     var trackSortAscending: Bool = true
     var trackTableColumn: TrackTableSortColumn? = nil
@@ -466,6 +470,7 @@ final class EchoStore {
         setupWirelessSyncServerCallbacks()
         setupPartyModeCallbacks()
         loadPersistedState()
+        setupArtworkOnDemandHealing()
         setupPlayerSettingsPersistence()
         refreshMountedVolumes()
         startVolumeMonitoring()
@@ -473,6 +478,7 @@ final class EchoStore {
         restartAutoIndexScheduler()
         restartEchoServerSharedStateScheduler()
         startOccasionalEditorialSync()
+        prefetchMissingArtworkInBackground()
         if lidarrConfig.isEnabled && lidarrConfig.isConfigured {
             testLidarrConnection(silent: true)
             startLidarrQueuePolling()
@@ -574,9 +580,20 @@ final class EchoStore {
                 albumTitle: albumTitle
             )
             await MainActor.run {
-                self.albumEditorialByKey[albumID] = result.album
-                self.database.saveAlbumEditorial(result.album)
-                if let artistInfo = result.artist {
+                var mergedAlbum = result.album
+                if let existing = self.albumEditorialByKey[albumID], existing.nationalityUpdatedAt != nil {
+                    mergedAlbum.artistNationality = existing.artistNationality
+                    mergedAlbum.audience = existing.audience
+                    mergedAlbum.nationalityUpdatedAt = existing.nationalityUpdatedAt
+                }
+                self.albumEditorialByKey[albumID] = mergedAlbum
+                self.database.saveAlbumEditorial(mergedAlbum)
+                if var artistInfo = result.artist {
+                    if let existingArt = self.artistEditorialByKey[artistInfo.artistKey], existingArt.nationalityUpdatedAt != nil {
+                        artistInfo.artistNationality = existingArt.artistNationality
+                        artistInfo.audience = existingArt.audience
+                        artistInfo.nationalityUpdatedAt = existingArt.nationalityUpdatedAt
+                    }
                     self.artistEditorialByKey[artistInfo.artistKey] = artistInfo
                     self.database.saveArtistEditorial(artistInfo)
                 }
@@ -603,8 +620,14 @@ final class EchoStore {
                 artistName: artistName
             )
             await MainActor.run {
-                self.artistEditorialByKey[artistID] = result
-                self.database.saveArtistEditorial(result)
+                var merged = result
+                if let existing = self.artistEditorialByKey[artistID], existing.nationalityUpdatedAt != nil {
+                    merged.artistNationality = existing.artistNationality
+                    merged.audience = existing.audience
+                    merged.nationalityUpdatedAt = existing.nationalityUpdatedAt
+                }
+                self.artistEditorialByKey[artistID] = merged
+                self.database.saveArtistEditorial(merged)
                 self.fetchingEditorialKeys.remove(fetchKey)
             }
         }
@@ -644,9 +667,20 @@ final class EchoStore {
                         artist: album.artist,
                         albumTitle: album.title
                     )
-                    self.albumEditorialByKey[album.id] = result.album
-                    self.database.saveAlbumEditorial(result.album)
-                    if let artistInfo = result.artist {
+                    var mergedAlbum = result.album
+                    if let existing = self.albumEditorialByKey[album.id], existing.nationalityUpdatedAt != nil {
+                        mergedAlbum.artistNationality = existing.artistNationality
+                        mergedAlbum.audience = existing.audience
+                        mergedAlbum.nationalityUpdatedAt = existing.nationalityUpdatedAt
+                    }
+                    self.albumEditorialByKey[album.id] = mergedAlbum
+                    self.database.saveAlbumEditorial(mergedAlbum)
+                    if var artistInfo = result.artist {
+                        if let existingArt = self.artistEditorialByKey[artistInfo.artistKey], existingArt.nationalityUpdatedAt != nil {
+                            artistInfo.artistNationality = existingArt.artistNationality
+                            artistInfo.audience = existingArt.audience
+                            artistInfo.nationalityUpdatedAt = existingArt.nationalityUpdatedAt
+                        }
                         self.artistEditorialByKey[artistInfo.artistKey] = artistInfo
                         self.database.saveArtistEditorial(artistInfo)
                     }
@@ -2021,6 +2055,12 @@ final class EchoStore {
 
             // Ingest album & artist editorial info bundled alongside the index shards / .myecho
             applyMergedRemoteEditorial(albums: outcome.albumEditorial, artists: outcome.artistEditorial)
+
+            // Refresh ArtworkImageLoader immediately if new artwork was prefetched, and heal any remaining missing thumbnails (e.g. .myecho sync)
+            if outcome.artworkPrefetched > 0 {
+                ArtworkImageLoader.shared.invalidateAll()
+            }
+            prefetchMissingArtworkInBackground()
 
             if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
                 await syncSharedStateWithEchoServer(silent: true)
@@ -4065,13 +4105,23 @@ final class EchoStore {
                 artist: resolvedAlbumArtist,
                 albumTitle: resolvedAlbumTitle
             )
-            albumEditorialByKey[albumKey] = fetched.album
-            database.saveAlbumEditorial(fetched.album)
-            albumInfo = fetched.album
+            let albMerge = EchoServerTrackMetadataMerger.mergeAlbumEditorial(
+                local: albumEditorialByKey,
+                remote: [fetched.album]
+            )
+            let mergedAlbum = albMerge.merged[albumKey.lowercased()] ?? fetched.album
+            albumEditorialByKey[albumKey] = mergedAlbum
+            database.saveAlbumEditorial(mergedAlbum)
+            albumInfo = mergedAlbum
             if let fetchedArtist = fetched.artist {
-                artistEditorialByKey[fetchedArtist.artistKey] = fetchedArtist
-                database.saveArtistEditorial(fetchedArtist)
-                artistInfo = fetchedArtist
+                let artMerge = EchoServerTrackMetadataMerger.mergeArtistEditorial(
+                    local: artistEditorialByKey,
+                    remote: [fetchedArtist]
+                )
+                let mergedArtist = artMerge.merged[fetchedArtist.artistKey.lowercased()] ?? fetchedArtist
+                artistEditorialByKey[fetchedArtist.artistKey] = mergedArtist
+                database.saveArtistEditorial(mergedArtist)
+                artistInfo = mergedArtist
             }
         }
 
@@ -4082,9 +4132,14 @@ final class EchoStore {
                 artistKey: artistKey,
                 artistName: displayArtist
             )
-            artistEditorialByKey[artistKey] = fetchedArtist
-            database.saveArtistEditorial(fetchedArtist)
-            artistInfo = fetchedArtist
+            let artMerge = EchoServerTrackMetadataMerger.mergeArtistEditorial(
+                local: artistEditorialByKey,
+                remote: [fetchedArtist]
+            )
+            let mergedArtist = artMerge.merged[artistKey.lowercased()] ?? fetchedArtist
+            artistEditorialByKey[artistKey] = mergedArtist
+            database.saveArtistEditorial(mergedArtist)
+            artistInfo = mergedArtist
         }
 
         let resolvedArtistSummary = (artistInfo?.summary?.isEmpty == false ? artistInfo?.summary : nil)
@@ -5636,6 +5691,304 @@ final class EchoStore {
     func clearGlobalSearch() {
         searchQuery = ""
         minStarRating = 0
+        selectedNationalityFilter = ""
+        selectedAudienceFilter = ""
+    }
+
+    // MARK: - On-Demand & Background Missing Artwork Healing (Fixes Newest Downloaded Albums Missing Art)
+
+    private func setupArtworkOnDemandHealing() {
+        ArtworkImageLoader.shared.onMissingArtwork = { [weak self] hash in
+            guard let self else { return }
+            let cfg = self.echoServerConfig
+            let cache = self.artworkCache
+            let client = self.echoServerClient
+            let matchingTrack = self.tracks.first(where: { $0.artworkHash == hash })
+
+            Task.detached(priority: .userInitiated) {
+                var recovered = false
+                // 1. Try Echo Server `/api/v1/artwork/<hash>` first (instant on LAN/Tailscale)
+                if cfg.isConfigured {
+                    recovered = await client.fetchSingleArtwork(hash: hash, config: cfg, artworkCache: cache)
+                }
+                // 2. Fallback: extract embedded or folder cover art directly from the local/mounted track file
+                if !recovered, let track = matchingTrack {
+                    let url = URL(fileURLWithPath: track.filePath)
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        var rawArt: Data? = nil
+                        switch track.format {
+                        case .flac: rawArt = AudioMetadataReader.parseFLAC(url: url).artworkData
+                        case .mp3: rawArt = AudioMetadataReader.parseMP3(url: url).artworkData
+                        case .ogg: rawArt = AudioMetadataReader.parseOGG(url: url).artworkData
+                        case .wav: rawArt = AudioMetadataReader.parseWAV(url: url).artworkData
+                        case .dsf: rawArt = AudioMetadataReader.parseDSF(url: url).artworkData
+                        case .ape: rawArt = AudioMetadataReader.parseAPE(url: url).artworkData
+                        default: break
+                        }
+                        if rawArt == nil {
+                            rawArt = AudioMetadataReader.findFolderArtwork(in: url.deletingLastPathComponent())
+                        }
+                        if let data = rawArt, !data.isEmpty {
+                            let thumbData = ArtworkOptimizer.convertToBaselineJPEG(imageData: data, maxDimension: 512, maxBytes: 220_000, initialQuality: 0.85) ?? data
+                            let dst = cache.thumbnailURL(for: hash)
+                            if (try? thumbData.write(to: dst, options: .atomic)) != nil {
+                                _ = try? data.write(to: cache.originalURL(for: hash), options: .atomic)
+                                recovered = true
+                            }
+                        }
+                    }
+                }
+                if recovered {
+                    await MainActor.run {
+                        ArtworkImageLoader.shared.notifyArtworkAvailable(hashes: [hash])
+                    }
+                }
+            }
+        }
+    }
+
+    func prefetchMissingArtworkInBackground() {
+        let cfg = echoServerConfig
+        let cache = artworkCache
+        let client = echoServerClient
+        // Prioritize newest arrival albums first so Home / New Arrivals cover art appears immediately!
+        let orderedTracks = newArrivalAlbums.flatMap(\.tracks) + tracks
+        var missingHashes: [String] = []
+        var trackByHash: [String: Track] = [:]
+        var seen = Set<String>()
+        let fm = FileManager.default
+        for t in orderedTracks {
+            guard let h = t.artworkHash, !h.isEmpty, seen.insert(h).inserted else { continue }
+            if !fm.fileExists(atPath: cache.thumbnailURL(for: h).path) {
+                missingHashes.append(h)
+                trackByHash[h] = t
+            }
+        }
+        guard !missingHashes.isEmpty else { return }
+
+        Task.detached(priority: .utility) {
+            var fetchedAny = false
+            if cfg.isConfigured {
+                let saved = await client.prefetchMissingArtwork(
+                    hashes: Set(missingHashes),
+                    config: cfg,
+                    artworkCache: cache
+                )
+                if saved > 0 { fetchedAny = true }
+            }
+            // Local file/folder fallback for any hashes still missing (e.g. .myecho sync without PIN)
+            let stillMissing = missingHashes.filter { !FileManager.default.fileExists(atPath: cache.thumbnailURL(for: $0).path) }
+            for h in stillMissing.prefix(60) {
+                guard let track = trackByHash[h] else { continue }
+                let url = URL(fileURLWithPath: track.filePath)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                var rawArt: Data? = nil
+                switch track.format {
+                case .flac: rawArt = AudioMetadataReader.parseFLAC(url: url).artworkData
+                case .mp3: rawArt = AudioMetadataReader.parseMP3(url: url).artworkData
+                case .ogg: rawArt = AudioMetadataReader.parseOGG(url: url).artworkData
+                case .wav: rawArt = AudioMetadataReader.parseWAV(url: url).artworkData
+                case .dsf: rawArt = AudioMetadataReader.parseDSF(url: url).artworkData
+                case .ape: rawArt = AudioMetadataReader.parseAPE(url: url).artworkData
+                default: break
+                }
+                if rawArt == nil {
+                    rawArt = AudioMetadataReader.findFolderArtwork(in: url.deletingLastPathComponent())
+                }
+                if let data = rawArt, !data.isEmpty {
+                    let thumbData = ArtworkOptimizer.convertToBaselineJPEG(imageData: data, maxDimension: 512, maxBytes: 220_000, initialQuality: 0.85) ?? data
+                    if (try? thumbData.write(to: cache.thumbnailURL(for: h), options: .atomic)) != nil {
+                        _ = try? data.write(to: cache.originalURL(for: h), options: .atomic)
+                        fetchedAny = true
+                    }
+                }
+            }
+            if fetchedAny {
+                await MainActor.run {
+                    ArtworkImageLoader.shared.notifyArtworkAvailable(hashes: missingHashes)
+                }
+            }
+        }
+    }
+
+    // MARK: - Artist Nationality & Audience Resolution & Persistence (Track <- Album <- Artist)
+
+    func effectiveNationalityAndAudience(forArtistKey artistKey: String) -> (nationality: String?, audience: [String]) {
+        let key = artistKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let artEd = artistEditorialByKey[key]
+        var albNat: String? = nil
+        var albAud: [String]? = nil
+        var albSummary: String? = nil
+        var albFans: Int? = nil
+        if let artist = artistsByKey[key] {
+            for alb in artist.albums {
+                if let ed = albumEditorialByKey[alb.id] {
+                    if albNat == nil { albNat = ed.artistNationality }
+                    if albAud == nil && !ed.audience.isEmpty { albAud = ed.audience }
+                    if albSummary == nil { albSummary = ed.artistSummary }
+                    if albFans == nil { albFans = ed.artistFans }
+                }
+            }
+        }
+        return NationalityInference.resolveEffective(
+            albumNat: albNat,
+            albumAud: albAud,
+            albumArtistSummary: albSummary,
+            albumArtistFans: albFans,
+            artistNat: artEd?.artistNationality,
+            artistAud: artEd?.audience,
+            artistSummary: artEd?.summary,
+            artistFans: artEd?.fans ?? artistStats[key]?.fans
+        )
+    }
+
+    func effectiveNationalityAndAudience(for album: AlbumGroup) -> (nationality: String?, audience: [String]) {
+        let albEd = albumEditorialByKey[album.id]
+        let primaryArt = (ArtistNameParser.artistNames(album.artist).first ?? album.artist).lowercased()
+        let artEd = artistEditorialByKey[primaryArt]
+        var res = NationalityInference.resolveEffective(
+            albumNat: albEd?.artistNationality,
+            albumAud: albEd?.audience,
+            albumArtistSummary: albEd?.artistSummary,
+            albumArtistFans: albEd?.artistFans,
+            artistNat: artEd?.artistNationality,
+            artistAud: artEd?.audience,
+            artistSummary: artEd?.summary,
+            artistFans: artEd?.fans ?? artistStats[primaryArt]?.fans
+        )
+        // Fallback to any track-level overrides if album & artist have none
+        if res.nationality == nil || res.audience.isEmpty {
+            for t in album.tracks {
+                let st = trackStats[t.id]
+                if res.nationality == nil {
+                    res.nationality = NationalityInference.normalizeNationality(st?.artistNationality ?? t.artistNationality)
+                }
+                if res.audience.isEmpty {
+                    let ta = NationalityInference.normalizeAudienceList(st?.audience ?? t.audience)
+                    if !ta.isEmpty { res.audience = ta }
+                }
+                if res.nationality != nil && !res.audience.isEmpty { break }
+            }
+            if res.audience.isEmpty, let nat = res.nationality {
+                res.audience = [nat]
+            }
+        }
+        return res
+    }
+
+    func effectiveNationalityAndAudience(for track: Track) -> (nationality: String?, audience: [String]) {
+        let st = trackStats[track.id]
+        let resolvedAlbKey = albumByTrackID[track.id]?.id ?? track.albumKey
+        let albEd = albumEditorialByKey[resolvedAlbKey] ?? albumEditorialByKey[track.albumKey]
+        let primaryArt = (ArtistNameParser.artistNames(track.effectiveArtist).first ?? track.effectiveArtist).lowercased()
+        let artEd = artistEditorialByKey[primaryArt]
+        return NationalityInference.resolveEffective(
+            trackOverrideNat: st?.artistNationality,
+            trackOverrideAud: st?.audience,
+            trackTagNat: track.artistNationality,
+            trackTagAud: track.audience,
+            albumNat: albEd?.artistNationality,
+            albumAud: albEd?.audience,
+            albumArtistSummary: albEd?.artistSummary,
+            albumArtistFans: albEd?.artistFans,
+            artistNat: artEd?.artistNationality,
+            artistAud: artEd?.audience,
+            artistSummary: artEd?.summary,
+            artistFans: artEd?.fans ?? artistStats[primaryArt]?.fans
+        )
+    }
+
+    func setArtistNationalityAndAudience(nationality: String?, audience: [String], forArtistKey artistKey: String) {
+        let key = artistKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        let normNat = NationalityInference.normalizeNationality(nationality)
+        let normAud = NationalityInference.normalizeAudienceList(audience)
+        let now = Date()
+        var info = artistEditorialByKey[key] ?? ArtistEditorialInfo(artistKey: key, fetchedAt: now)
+        info.artistNationality = normNat
+        info.audience = normAud
+        info.nationalityUpdatedAt = now
+        artistEditorialByKey[key] = info
+        database.saveArtistEditorial(info)
+        refreshWirelessSyncServer()
+        if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
+            Task { await syncSharedStateWithEchoServer(silent: true) }
+        }
+        showToast("Saved origin & audience for artist")
+    }
+
+    func setAlbumNationalityAndAudience(nationality: String?, audience: [String], forAlbumKey albumKey: String) {
+        let key = albumKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        let normNat = NationalityInference.normalizeNationality(nationality)
+        let normAud = NationalityInference.normalizeAudienceList(audience)
+        let now = Date()
+        var info = albumEditorialByKey[key] ?? AlbumEditorialInfo(albumKey: key, fetchedAt: now)
+        info.artistNationality = normNat
+        info.audience = normAud
+        info.nationalityUpdatedAt = now
+        albumEditorialByKey[key] = info
+        database.saveAlbumEditorial(info)
+        refreshWirelessSyncServer()
+        if echoServerConfig.isConfigured && echoServerConfig.syncSharedState {
+            Task { await syncSharedStateWithEchoServer(silent: true) }
+        }
+        showToast("Saved origin & audience for album")
+    }
+
+    func setTrackNationalityAndAudience(nationality: String?, audience: [String], for track: Track) {
+        let normNat = NationalityInference.normalizeNationality(nationality)
+        let normAud = NationalityInference.normalizeAudienceList(audience)
+        let now = Date()
+        var st = trackStats[track.id] ?? TrackStats(trackID: track.id)
+        st.artistNationality = normNat
+        st.audience = normAud.isEmpty ? nil : normAud
+        st.nationalityUpdatedAt = now
+        st.updatedAt = now
+        trackStats[track.id] = st
+        database.saveTrackStats(st)
+        scheduleEchoServerTrackMetadataSync(trackIDs: [track.id])
+        showToast("Saved origin & audience for '\(track.title)'")
+    }
+
+    var availableNationalities: [String] {
+        var counts: [String: Int] = [:]
+        var display: [String: String] = [:]
+        for art in artists {
+            if let nat = effectiveNationalityAndAudience(forArtistKey: art.id).nationality {
+                let k = nat.lowercased()
+                counts[k, default: 0] += art.tracks.count
+                if display[k] == nil { display[k] = nat }
+            }
+        }
+        for alb in albums {
+            if let nat = effectiveNationalityAndAudience(for: alb).nationality {
+                let k = nat.lowercased()
+                counts[k, default: 0] += 1
+                if display[k] == nil { display[k] = nat }
+            }
+        }
+        return counts.keys.sorted { (counts[$0] ?? 0) > (counts[$1] ?? 0) }.compactMap { display[$0] }
+    }
+
+    var availableAudiences: [String] {
+        var counts: [String: Int] = [:]
+        var display: [String: String] = [:]
+        for art in artists {
+            for aud in effectiveNationalityAndAudience(forArtistKey: art.id).audience {
+                let k = aud.lowercased()
+                counts[k, default: 0] += art.tracks.count
+                if display[k] == nil { display[k] = aud }
+            }
+        }
+        for alb in albums {
+            for aud in effectiveNationalityAndAudience(for: alb).audience {
+                let k = aud.lowercased()
+                counts[k, default: 0] += 1
+                if display[k] == nil { display[k] = aud }
+            }
+        }
+        return counts.keys.sorted { (counts[$0] ?? 0) > (counts[$1] ?? 0) }.compactMap { display[$0] }
     }
 
     func ensurePopularityLoaded(forAlbum album: AlbumGroup, force: Bool = false) {
@@ -6458,7 +6811,7 @@ final class EchoStore {
         if isLidarrLibraryScope || isViewingPodcasts {
             return hasText
         }
-        return hasText || minStarRating > 0
+        return hasText || minStarRating > 0 || !selectedNationalityFilter.isEmpty || !selectedAudienceFilter.isEmpty
     }
 
     var isViewingPodcasts: Bool {
@@ -6468,10 +6821,23 @@ final class EchoStore {
         }
     }
 
+    private func matchesNationalityAndAudienceFilters(nationality: String?, audience: [String]) -> Bool {
+        if !selectedNationalityFilter.isEmpty {
+            let want = selectedNationalityFilter.lowercased()
+            guard let nat = nationality?.lowercased(), nat.contains(want) else { return false }
+        }
+        if !selectedAudienceFilter.isEmpty {
+            let want = selectedAudienceFilter.lowercased()
+            guard audience.contains(where: { $0.lowercased().contains(want) }) else { return false }
+        }
+        return true
+    }
+
     var filteredArtists: [ArtistGroup] {
         let terms = SearchQueryTerms.parse(searchQuery)
         let minStars = minStarRating
-        guard !terms.isEmpty || minStars > 0 else { return artists }
+        let hasFacet = !selectedNationalityFilter.isEmpty || !selectedAudienceFilter.isEmpty
+        guard !terms.isEmpty || minStars > 0 || hasFacet else { return artists }
         return artists.filter { artist in
             let maxAlbumRating = artist.albums.map { effectiveAlbumRating(for: $0) }.max() ?? 0
             let maxTrackRating = Double(artist.tracks.map { userRating(for: $0) }.max() ?? 0)
@@ -6479,12 +6845,18 @@ final class EchoStore {
             if minStars > 0 && bestRating < Double(minStars) {
                 return false
             }
+            let (nat, aud) = effectiveNationalityAndAudience(forArtistKey: artist.id)
+            if hasFacet && !matchesNationalityAndAudienceFilters(nationality: nat, audience: aud) {
+                return false
+            }
             if terms.isEmpty { return true }
             let values = SearchFieldValues(
                 track: artist.tracks.map(\.title).joined(separator: " ").lowercased(),
                 artist: artist.name.lowercased(),
                 album: artist.albums.map(\.title).joined(separator: " ").lowercased(),
-                rating: bestRating > 0 ? bestRating : nil
+                rating: bestRating > 0 ? bestRating : nil,
+                artistNationality: (nat ?? "").lowercased(),
+                audience: aud.joined(separator: " ").lowercased()
             )
             return terms.matches(values: values)
         }
@@ -6493,7 +6865,8 @@ final class EchoStore {
     var filteredAlbums: [AlbumGroup] {
         let terms = SearchQueryTerms.parse(searchQuery)
         let minStars = minStarRating
-        if terms.isEmpty && minStars == 0 {
+        let hasFacet = !selectedNationalityFilter.isEmpty || !selectedAudienceFilter.isEmpty
+        if terms.isEmpty && minStars == 0 && !hasFacet {
             switch albumSortOrder {
             case .title:
                 return albums
@@ -6529,13 +6902,19 @@ final class EchoStore {
             if minStars > 0 && effRating < Double(minStars) {
                 return false
             }
+            let (nat, aud) = effectiveNationalityAndAudience(for: album)
+            if hasFacet && !matchesNationalityAndAudienceFilters(nationality: nat, audience: aud) {
+                return false
+            }
             if terms.isEmpty { return true }
             let values = SearchFieldValues(
                 track: album.tracks.map(\.title).joined(separator: " ").lowercased(),
                 artist: album.artist.lowercased(),
                 album: album.title.lowercased(),
                 year: album.year.map(String.init) ?? "",
-                rating: effRating > 0 ? effRating : nil
+                rating: effRating > 0 ? effRating : nil,
+                artistNationality: (nat ?? "").lowercased(),
+                audience: aud.joined(separator: " ").lowercased()
             )
             return terms.matches(values: values)
         }
@@ -6689,8 +7068,9 @@ final class EchoStore {
     var filteredTracks: [Track] {
         let terms = SearchQueryTerms.parse(searchQuery)
         let minStars = minStarRating
+        let hasFacet = !selectedNationalityFilter.isEmpty || !selectedAudienceFilter.isEmpty
         let base: [Track]
-        if terms.isEmpty && minStars == 0 {
+        if terms.isEmpty && minStars == 0 && !hasFacet {
             base = scopedTracks
         } else {
             base = scopedTracks.filter { t in
@@ -6698,8 +7078,12 @@ final class EchoStore {
                 if minStars > 0 && r < minStars {
                     return false
                 }
+                let (nat, aud) = effectiveNationalityAndAudience(for: t)
+                if hasFacet && !matchesNationalityAndAudienceFilters(nationality: nat, audience: aud) {
+                    return false
+                }
                 if terms.isEmpty { return true }
-                return terms.matches(track: t, rating: r > 0 ? r : nil)
+                return terms.matches(track: t, rating: r > 0 ? r : nil, artistNationality: nat, audience: aud)
             }
         }
         if let col = trackTableColumn {

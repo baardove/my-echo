@@ -11,6 +11,8 @@ public struct ParsedAudioMetadata: Sendable {
     public var discNumber: Int?
     public var year: Int?
     public var genre: String?
+    public var artistNationality: String?
+    public var audience: [String]?
     public var duration: TimeInterval = 0
     public var sampleRate: Int?
     public var bitDepth: Int?
@@ -103,6 +105,8 @@ public enum AudioMetadataReader {
             discNumber: parsed.discNumber,
             year: parsed.year,
             genre: parsed.genre,
+            artistNationality: parsed.artistNationality,
+            audience: parsed.audience,
             duration: parsed.duration,
             sampleRate: parsed.sampleRate,
             bitDepth: parsed.bitDepth,
@@ -201,6 +205,11 @@ public enum AudioMetadataReader {
                 case "DISCNUMBER": meta.discNumber = parseLeadingInt(value)
                 case "DATE", "YEAR": meta.year = parseYear(value)
                 case "GENRE": meta.genre = value
+                case "ARTIST_NATIONALITY", "NATIONALITY", "ARTIST_COUNTRY":
+                    meta.artistNationality = NationalityInference.normalizeNationality(value)
+                case "AUDIENCE", "LISTENER_NATIONALITY":
+                    let parsedAud = NationalityInference.normalizeAudienceList([value])
+                    if !parsedAud.isEmpty { meta.audience = parsedAud }
                 case "METADATA_BLOCK_PICTURE":
                     if meta.artworkData == nil, let raw = Data(base64Encoded: value),
                        let pic = parseFLACPictureBlock(raw) {
@@ -711,6 +720,15 @@ public enum AudioMetadataReader {
     }
 
     // MARK: - Helpers
+
+    public static func hasFolderArtwork(in directory: URL) -> Bool {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return false }
+        return entries.contains { ["jpg", "jpeg", "png", "webp"].contains($0.pathExtension.lowercased()) }
+    }
 
     public static func findFolderArtwork(in directory: URL) -> Data? {
         let preferredNames = [

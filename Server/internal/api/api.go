@@ -218,6 +218,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v2/web/playlists", s.requirePlayerAuth(s.handleWebPlaylists))
 	mux.HandleFunc("/api/v2/web/facets", s.requirePlayerAuth(s.handleWebFacets))
 	mux.HandleFunc("/api/v2/web/rate", s.requireUserAuth(s.handleWebRate))
+	mux.HandleFunc("/api/v2/web/metadata", s.requireUserAuth(s.handleWebMetadata))
 	mux.HandleFunc("/api/v2/web/played", s.requireUserAuth(s.handleWebPlayed))
 	mux.HandleFunc("/api/v2/web/playlist-add", s.requireUserAuth(s.handleWebPlaylistAdd))
 	mux.HandleFunc("/api/v2/web/random-queue", s.requirePlayerAuth(s.handleWebRandomQueue))
@@ -350,9 +351,11 @@ type wireTrack struct {
 	Album         string    `json:"album"`
 	TrackNumber   *int      `json:"trackNumber,omitempty"`
 	DiscNumber    *int      `json:"discNumber,omitempty"`
-	Year          *int      `json:"year,omitempty"`
-	Genre         *string   `json:"genre,omitempty"`
-	Duration      float64   `json:"duration"`
+	Year              *int      `json:"year,omitempty"`
+	Genre             *string   `json:"genre,omitempty"`
+	ArtistNationality *string   `json:"artistNationality,omitempty"`
+	Audience          []string  `json:"audience,omitempty"`
+	Duration          float64   `json:"duration"`
 	Format        string    `json:"format"`
 	FileExtension string    `json:"fileExtension"`
 	SampleRate    *int      `json:"sampleRate,omitempty"`
@@ -402,9 +405,11 @@ func (s *Server) handleCatalogFull(w http.ResponseWriter, r *http.Request) {
 			Album:         tr.Album,
 			TrackNumber:   tr.TrackNumber,
 			DiscNumber:    tr.DiscNumber,
-			Year:          tr.Year,
-			Genre:         tr.Genre,
-			Duration:      tr.Duration,
+			Year:              tr.Year,
+			Genre:             tr.Genre,
+			ArtistNationality: tr.ArtistNationality,
+			Audience:          tr.Audience,
+			Duration:          tr.Duration,
 			Format:        tr.Format,
 			FileExtension: tr.FileExtension,
 			SampleRate:    tr.SampleRate,

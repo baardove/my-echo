@@ -149,9 +149,11 @@ type DJTrackInfo struct {
 	AlbumArtist   string   `json:"albumArtist"`
 	Album         string   `json:"album"`
 	AlbumKey      string   `json:"albumKey"`
-	Year          *int     `json:"year,omitempty"`
-	Genre         *string  `json:"genre,omitempty"`
-	TrackNumber   *int     `json:"trackNumber,omitempty"`
+	Year              *int     `json:"year,omitempty"`
+	Genre             *string  `json:"genre,omitempty"`
+	ArtistNationality string   `json:"artistNationality,omitempty"`
+	Audience          []string `json:"audience,omitempty"`
+	TrackNumber       *int     `json:"trackNumber,omitempty"`
 	Duration      float64  `json:"duration"`
 	Format        string   `json:"format"`
 	FormatDetail  string   `json:"formatDetail,omitempty"`

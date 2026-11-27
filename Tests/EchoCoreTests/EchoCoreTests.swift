@@ -2584,6 +2584,139 @@ final class EchoCoreTests: XCTestCase {
         XCTAssertEqual(decodedLegacyStats.userRating, 4)
         XCTAssertNil(decodedLegacyStats.ratingUpdatedAt)
         XCTAssertNil(decodedLegacyStats.updatedAt)
+        XCTAssertNil(decodedLegacyStats.artistNationality)
+        XCTAssertNil(decodedLegacyStats.audience)
+    }
+
+    // MARK: - Artist Nationality & Listener Audience Tests
+
+    func testNationalityInferenceAlanWalkerVsVampAndCascade() {
+        // Alan Walker: British-Norwegian DJ with huge global fanbase -> Origin Norwegian, Audience International
+        let walkerSummary = "Alan Olav Walker (born 24 August 1997) is a British-Norwegian DJ and record producer who rose to worldwide fame with Faded."
+        let walker = NationalityInference.inferNationalityAndAudience(summary: walkerSummary, artistFans: 7_500_000)
+        XCTAssertEqual(walker.nationality, "Norwegian")
+        XCTAssertEqual(walker.audience, ["International"])
+
+        // Vamp: Norwegian folk rock band -> Origin Norwegian, Audience Norwegian
+        let vampSummary = "Vamp is a Norwegian folk rock band from Haugesund formed in 1991."
+        let vamp = NationalityInference.inferNationalityAndAudience(summary: vampSummary, artistFans: 24_000)
+        XCTAssertEqual(vamp.nationality, "Norwegian")
+        XCTAssertEqual(vamp.audience, ["Norwegian"])
+
+        // Normalization of Norwegian & country names
+        XCTAssertEqual(NationalityInference.normalizeNationality("norsk"), "Norwegian")
+        XCTAssertEqual(NationalityInference.normalizeNationality("norway"), "Norwegian")
+        XCTAssertEqual(NationalityInference.normalizeNationality("global"), "International")
+        XCTAssertEqual(NationalityInference.normalizeAudienceList(["norsk", "international", "Norwegian"]), ["Norwegian", "International"])
+
+        // Cascade: Track override > Album > Artist > Default [artistNationality]
+        let inherited = NationalityInference.resolveEffective(
+            artistNat: "Norwegian",
+            artistAud: ["International"]
+        )
+        XCTAssertEqual(inherited.nationality, "Norwegian")
+        XCTAssertEqual(inherited.audience, ["International"])
+
+        let albumOverride = NationalityInference.resolveEffective(
+            albumAud: ["Norwegian"],
+            artistNat: "Norwegian",
+            artistAud: ["International"]
+        )
+        XCTAssertEqual(albumOverride.nationality, "Norwegian")
+        XCTAssertEqual(albumOverride.audience, ["Norwegian"])
+
+        let trackOverride = NationalityInference.resolveEffective(
+            trackOverrideNat: "Swedish",
+            trackOverrideAud: ["Nordic", "Norwegian"],
+            albumNat: "Norwegian",
+            albumAud: ["Norwegian"],
+            artistNat: "Norwegian",
+            artistAud: ["International"]
+        )
+        XCTAssertEqual(trackOverride.nationality, "Swedish")
+        XCTAssertEqual(trackOverride.audience, ["Nordic", "Norwegian"])
+    }
+
+    func testSearchQueryParserNationalityAndAudiencePrefixes() {
+        let q1 = SearchQueryTerms.parse("nationality:norwegian audience:international")
+        let walkerFields = SearchFieldValues(
+            track: "faded",
+            artist: "alan walker",
+            album: "different world",
+            artistNationality: "norwegian",
+            audience: "international"
+        )
+        let vampFields = SearchFieldValues(
+            track: "tir n'a noir",
+            artist: "vamp",
+            album: "god morgen, søster",
+            artistNationality: "norwegian",
+            audience: "norwegian"
+        )
+        XCTAssertTrue(q1.matches(values: walkerFields))
+        XCTAssertFalse(q1.matches(values: vampFields))
+
+        // Norwegian alias nasjonality: + exclusion -audience:international
+        let q2 = SearchQueryTerms.parse("nasjonality:norwegian -audience:international")
+        XCTAssertFalse(q2.matches(values: walkerFields))
+        XCTAssertTrue(q2.matches(values: vampFields))
+
+        // Track initializer automatically lowercases mixed-case nationality/audience
+        let tr = Track(
+            id: "tr-w", sourceID: UUID(), filePath: "/m/f.flac", fileName: "f.flac",
+            fileSize: 100, modifiedAt: Date(), format: .flac,
+            title: "Faded", artist: "Alan Walker", albumArtist: "Alan Walker", album: "Different World"
+        )
+        let fromTrack = SearchFieldValues(from: tr, artistNationality: "Norwegian", audience: ["International"])
+        XCTAssertTrue(q1.matches(values: fromTrack))
+    }
+
+    func testNationalityAudienceLosslessMergePreservesManualEdits() {
+        let t1 = Date(timeIntervalSince1970: 1_750_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_750_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_750_000_300)
+
+        // Manual edit at t1 on ArtistEditorialInfo must NOT be overwritten by a newer auto-refresh at t3 with nil nationalityUpdatedAt
+        let localArtist = ArtistEditorialInfo(
+            artistKey: "alan walker",
+            summary: "Old summary",
+            artistNationality: "Norwegian",
+            audience: ["International"],
+            nationalityUpdatedAt: t1,
+            fetchedAt: t1
+        )
+        let autoRefresh = ArtistEditorialInfo(
+            artistKey: "Alan Walker",
+            summary: "Newer summary",
+            artistNationality: "British",
+            audience: ["British"],
+            nationalityUpdatedAt: nil,
+            fetchedAt: t3
+        )
+        let res = EchoServerTrackMetadataMerger.mergeArtistEditorial(
+            local: ["alan walker": localArtist],
+            remote: [autoRefresh]
+        )
+        XCTAssertEqual(res.merged["alan walker"]?.summary, "Newer summary")
+        XCTAssertEqual(res.merged["alan walker"]?.artistNationality, "Norwegian")
+        XCTAssertEqual(res.merged["alan walker"]?.audience, ["International"])
+        XCTAssertEqual(res.merged["alan walker"]?.nationalityUpdatedAt, t1)
+
+        // Newer manual edit at t2 wins over t1 manual edit
+        let manualUpdate = ArtistEditorialInfo(
+            artistKey: "alan walker",
+            summary: "Newer summary",
+            artistNationality: "Norwegian",
+            audience: ["International", "Norwegian"],
+            nationalityUpdatedAt: t2,
+            fetchedAt: t2
+        )
+        let res2 = EchoServerTrackMetadataMerger.mergeArtistEditorial(
+            local: res.merged,
+            remote: [manualUpdate]
+        )
+        XCTAssertEqual(res2.merged["alan walker"]?.audience, ["International", "Norwegian"])
+        XCTAssertEqual(res2.merged["alan walker"]?.nationalityUpdatedAt, t2)
     }
 
     private func appendSynchsafe(_ d: inout Data, _ v: Int) {

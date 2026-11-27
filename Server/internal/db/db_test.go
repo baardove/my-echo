@@ -162,3 +162,59 @@ func TestMergeAlbumRatingsNormalizesKeysAndDeletions(t *testing.T) {
 		t.Fatalf("unexpected album rating tombstone: %+v", all)
 	}
 }
+
+func TestNationalityAudienceSetAndLosslessMergeProtectsManualEdits(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "nataud.sqlite"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	// 1. User manually sets Alan Walker to Origin=Norwegian, Audience=[International]
+	art, err := store.SetArtistNationalityAudience("Alan Walker", strPtr("Norwegian"), []string{"International"})
+	if err != nil {
+		t.Fatalf("SetArtistNationalityAudience: %v", err)
+	}
+	if art.ArtistKey != "alan walker" || art.ArtistNationality == nil || *art.ArtistNationality != "Norwegian" || len(art.Audience) != 1 || art.Audience[0] != "International" || art.NationalityUpdatedAt == nil {
+		t.Fatalf("unexpected saved artist editorial: %+v", art)
+	}
+
+	// 2. Subsequent editorial auto-refresh (newer FetchedAt, nil NationalityUpdatedAt) MUST NOT overwrite manual edit
+	future := time.Now().UTC().Add(1 * time.Hour)
+	if err := store.MergeArtistEditorial([]ArtistEditorial{{
+		ArtistKey:         "alan walker",
+		Summary:           strPtr("Updated Wikipedia summary"),
+		ArtistNationality: strPtr("British"),
+		Audience:          []string{"British"},
+		FetchedAt:         future,
+	}}); err != nil {
+		t.Fatalf("MergeArtistEditorial auto-refresh: %v", err)
+	}
+	artists, err := store.ListArtistEditorial()
+	if err != nil || len(artists) != 1 {
+		t.Fatalf("ListArtistEditorial: err=%v len=%d", err, len(artists))
+	}
+	if artists[0].Summary == nil || *artists[0].Summary != "Updated Wikipedia summary" {
+		t.Fatalf("expected updated summary, got %v", artists[0].Summary)
+	}
+	if artists[0].ArtistNationality == nil || *artists[0].ArtistNationality != "Norwegian" || len(artists[0].Audience) != 1 || artists[0].Audience[0] != "International" {
+		t.Fatalf("manual artist nationality/audience was clobbered by auto-refresh: %+v", artists[0])
+	}
+
+	// 3. Album and Track setters also stamp NationalityUpdatedAt and survive non-manual merges
+	alb, err := store.SetAlbumNationalityAudience("Different World", strPtr("Norwegian"), []string{"International", "Nordic"})
+	if err != nil {
+		t.Fatalf("SetAlbumNationalityAudience: %v", err)
+	}
+	if alb.AlbumKey != "different world" || len(alb.Audience) != 2 || alb.NationalityUpdatedAt == nil {
+		t.Fatalf("unexpected album editorial: %+v", alb)
+	}
+
+	st, err := store.SetTrackNationalityAudience("track-walker-1", strPtr("Norwegian"), []string{"International"})
+	if err != nil {
+		t.Fatalf("SetTrackNationalityAudience: %v", err)
+	}
+	if st.ArtistNationality == nil || *st.ArtistNationality != "Norwegian" || len(st.Audience) != 1 || st.Audience[0] != "International" || st.NationalityUpdatedAt == nil {
+		t.Fatalf("unexpected track stats: %+v", st)
+	}
+}

@@ -114,6 +114,8 @@ public struct EchoServerTrackRecord: Codable, Sendable {
     public var discNumber: Int?
     public var year: Int?
     public var genre: String?
+    public var artistNationality: String?
+    public var audience: [String]?
     public var duration: TimeInterval
     public var sampleRate: Int?
     public var bitDepth: Int?
@@ -161,6 +163,8 @@ public struct EchoServerTrackRecord: Codable, Sendable {
             discNumber: discNumber,
             year: year,
             genre: genre,
+            artistNationality: artistNationality,
+            audience: audience,
             duration: duration,
             sampleRate: sampleRate,
             bitDepth: bitDepth,
@@ -459,6 +463,9 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
     public var onlineListeners: Int?
     public var onlineSource: String?
     public var onlineFetchedAt: Date?
+    public var artistNationality: String?
+    public var audience: [String]?
+    public var nationalityUpdatedAt: Date?
     public var updatedAt: Date
 
     public init(
@@ -472,6 +479,9 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
         onlineListeners: Int? = nil,
         onlineSource: String? = nil,
         onlineFetchedAt: Date? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
+        nationalityUpdatedAt: Date? = nil,
         updatedAt: Date = Date(timeIntervalSince1970: 0)
     ) {
         self.trackID = trackID
@@ -484,6 +494,9 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
         self.onlineListeners = onlineListeners
         self.onlineSource = onlineSource
         self.onlineFetchedAt = onlineFetchedAt
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.nationalityUpdatedAt = nationalityUpdatedAt
         self.updatedAt = updatedAt
     }
 
@@ -499,6 +512,9 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
         self.onlineListeners = s.onlineListeners
         self.onlineSource = s.onlineSource
         self.onlineFetchedAt = s.onlineFetchedAt
+        self.artistNationality = s.artistNationality
+        self.audience = s.audience
+        self.nationalityUpdatedAt = s.nationalityUpdatedAt
         // Wire `updatedAt` carries the rating timestamp (or Unix epoch 0 when rating was never touched)
         // so both legacy and updated Echo Server instances never let play counts / popularity fetches clobber ratings.
         self.updatedAt = updatedAt ?? effectiveRatingTime ?? Date(timeIntervalSince1970: 0)
@@ -517,7 +533,8 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case trackID, userPlayCount, lastPlayedAt, userRating, ratingUpdatedAt, onlinePopularity
-        case onlinePlayCount, onlineListeners, onlineSource, onlineFetchedAt, updatedAt
+        case onlinePlayCount, onlineListeners, onlineSource, onlineFetchedAt
+        case artistNationality, audience, nationalityUpdatedAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -534,6 +551,10 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
         let rawSource = try c.decodeIfPresent(String.self, forKey: .onlineSource)
         onlineSource = (rawSource?.isEmpty == false) ? rawSource : nil
         onlineFetchedAt = try c.decodeIfPresent(Date.self, forKey: .onlineFetchedAt)
+        let rawNat = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        artistNationality = (rawNat?.isEmpty == false) ? rawNat : nil
+        audience = try c.decodeIfPresent([String].self, forKey: .audience)
+        nationalityUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .nationalityUpdatedAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date(timeIntervalSince1970: 0)
     }
 }
@@ -715,8 +736,29 @@ public enum EchoServerTrackMetadataMerger {
                 }
             }
 
-            if changed || (!hadLocal && (local.userPlayCount > 0 || local.userRating != nil || local.onlinePopularity != nil || local.ratingUpdatedAt != nil)) {
-                let bestUpdated = [local.updatedAt, local.ratingUpdatedAt, local.lastPlayedAt, local.onlineFetchedAt]
+            // 5. Per-track ArtistNationality & Audience (independent whole-second LWW)
+            let remoteNatSec: Int64 = remote.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+            let localNatSec: Int64 = local.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+            if remoteNatSec > localNatSec {
+                if local.artistNationality != remote.artistNationality || local.audience != remote.audience || local.nationalityUpdatedAt != remote.nationalityUpdatedAt {
+                    local.artistNationality = remote.artistNationality
+                    local.audience = remote.audience
+                    local.nationalityUpdatedAt = remote.nationalityUpdatedAt
+                    changed = true
+                }
+            } else if remoteNatSec == localNatSec {
+                if local.artistNationality == nil, let rn = remote.artistNationality {
+                    local.artistNationality = rn
+                    changed = true
+                }
+                if (local.audience ?? []).isEmpty, let ra = remote.audience, !ra.isEmpty {
+                    local.audience = ra
+                    changed = true
+                }
+            }
+
+            if changed || (!hadLocal && (local.userPlayCount > 0 || local.userRating != nil || local.onlinePopularity != nil || local.ratingUpdatedAt != nil || local.artistNationality != nil || !(local.audience ?? []).isEmpty || local.nationalityUpdatedAt != nil)) {
+                let bestUpdated = [local.updatedAt, local.ratingUpdatedAt, local.lastPlayedAt, local.onlineFetchedAt, local.nationalityUpdatedAt]
                     .compactMap { $0 }
                     .max()
                 if let bestUpdated {
@@ -866,9 +908,30 @@ public enum EchoServerTrackMetadataMerger {
             var item = raw
             item.albumKey = key
             if let existing = out[key], existing.hasDisplayableContent {
-                if Int64(item.fetchedAt.timeIntervalSince1970) <= Int64(existing.fetchedAt.timeIntervalSince1970) {
-                    continue
+                var merged = Int64(item.fetchedAt.timeIntervalSince1970) > Int64(existing.fetchedAt.timeIntervalSince1970) ? item : existing
+                let exNatSec = existing.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                let inNatSec = item.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                if inNatSec > exNatSec {
+                    merged.artistNationality = item.artistNationality
+                    merged.audience = item.audience
+                    merged.nationalityUpdatedAt = item.nationalityUpdatedAt
+                } else if exNatSec > inNatSec {
+                    merged.artistNationality = existing.artistNationality
+                    merged.audience = existing.audience
+                    merged.nationalityUpdatedAt = existing.nationalityUpdatedAt
+                } else {
+                    if merged.artistNationality == nil {
+                        merged.artistNationality = item.artistNationality ?? existing.artistNationality
+                    }
+                    if merged.audience.isEmpty {
+                        merged.audience = !item.audience.isEmpty ? item.audience : existing.audience
+                    }
                 }
+                if merged != existing {
+                    out[key] = merged
+                    savedKeys.insert(key)
+                }
+                continue
             }
             out[key] = item
             savedKeys.insert(key)
@@ -888,9 +951,30 @@ public enum EchoServerTrackMetadataMerger {
             var item = raw
             item.artistKey = key
             if let existing = out[key], existing.hasDisplayableContent {
-                if Int64(item.fetchedAt.timeIntervalSince1970) <= Int64(existing.fetchedAt.timeIntervalSince1970) {
-                    continue
+                var merged = Int64(item.fetchedAt.timeIntervalSince1970) > Int64(existing.fetchedAt.timeIntervalSince1970) ? item : existing
+                let exNatSec = existing.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                let inNatSec = item.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                if inNatSec > exNatSec {
+                    merged.artistNationality = item.artistNationality
+                    merged.audience = item.audience
+                    merged.nationalityUpdatedAt = item.nationalityUpdatedAt
+                } else if exNatSec > inNatSec {
+                    merged.artistNationality = existing.artistNationality
+                    merged.audience = existing.audience
+                    merged.nationalityUpdatedAt = existing.nationalityUpdatedAt
+                } else {
+                    if merged.artistNationality == nil {
+                        merged.artistNationality = item.artistNationality ?? existing.artistNationality
+                    }
+                    if merged.audience.isEmpty {
+                        merged.audience = !item.audience.isEmpty ? item.audience : existing.audience
+                    }
                 }
+                if merged != existing {
+                    out[key] = merged
+                    savedKeys.insert(key)
+                }
+                continue
             }
             out[key] = item
             savedKeys.insert(key)
@@ -926,6 +1010,16 @@ public enum EchoServerTrackMetadataMerger {
                 out.onlineSource = b.onlineSource ?? out.onlineSource
                 out.onlineFetchedAt = b.onlineFetchedAt ?? out.onlineFetchedAt
             }
+        }
+        let aNatSec = out.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+        let bNatSec = b.nationalityUpdatedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+        if bNatSec > aNatSec {
+            out.artistNationality = b.artistNationality
+            out.audience = b.audience
+            out.nationalityUpdatedAt = b.nationalityUpdatedAt
+        } else if bNatSec == aNatSec {
+            if out.artistNationality == nil { out.artistNationality = b.artistNationality }
+            if (out.audience ?? []).isEmpty { out.audience = b.audience }
         }
         return out
     }
@@ -1317,10 +1411,17 @@ public actor EchoServerIndexClient {
 
         let serverChecksums = Dictionary(uniqueKeysWithValues: manifest.shards.map { (String($0.shardId), $0.sha256) })
 
-        // Fast path: already at latest revision (still pull editorial bundle if server has newly enriched items)
+        // Fast path: already at latest revision (still pull editorial bundle and heal any missing local artwork thumbnails!)
         if let lastRev = source.lastSyncedRevision,
            lastRev == manifest.revision,
            !existingTracks.isEmpty {
+            let existingArtHashes = Set(existingTracks.compactMap(\.artworkHash))
+            let prefetched = await prefetchMissingArtwork(
+                hashes: existingArtHashes,
+                artworkCache: artworkCache,
+                baseURL: activeBaseURL,
+                pin: config.pairingPIN
+            )
             let edBundle = await fetchRemoteEditorialBundle(baseURL: activeBaseURL, pin: config.pairingPIN, expectedSHA256: manifest.editorialSha256)
             onProgress(IndexProgress(sourceName: source.name, scannedCount: existingTracks.count, totalFound: existingTracks.count, currentFile: "Up to date (rev #\(manifest.revision))", isComplete: true))
             return EchoServerSyncOutcome(
@@ -1333,7 +1434,7 @@ public actor EchoServerIndexClient {
                 removedCount: 0,
                 downloadedShards: 0,
                 usedDelta: true,
-                artworkPrefetched: 0,
+                artworkPrefetched: prefetched,
                 albumEditorial: edBundle?.albumEditorial ?? [],
                 artistEditorial: edBundle?.artistEditorial ?? []
             )
@@ -1378,8 +1479,10 @@ public actor EchoServerIndexClient {
                     }
                 }
                 let merged = Array(byPath.values)
+                // Also include any previously-synced tracks whose thumbnail is still missing on disk!
+                let allMissingCandidates = newArtworkHashes.union(merged.compactMap(\.artworkHash))
                 let prefetched = await prefetchMissingArtwork(
-                    hashes: newArtworkHashes,
+                    hashes: allMissingCandidates,
                     artworkCache: artworkCache,
                     baseURL: activeBaseURL,
                     pin: config.pairingPIN
@@ -1533,7 +1636,44 @@ public actor EchoServerIndexClient {
         return URL(string: "\(base)/api/v1/catalog/track/\(encoded)?token=\(cleanPin)")
     }
 
-    // MARK: - Batch Missing Artwork Prefetch (TAR pack)
+    // MARK: - Batch Missing Artwork Prefetch (TAR pack) & Single On-Demand Fetch
+
+    public func prefetchMissingArtwork(
+        hashes: Set<String>,
+        config: EchoServerConfig,
+        artworkCache: ArtworkCache
+    ) async -> Int {
+        guard config.isConfigured, !hashes.isEmpty else { return 0 }
+        let fm = FileManager.default
+        let missing = hashes.filter { !$0.isEmpty && !fm.fileExists(atPath: artworkCache.thumbnailURL(for: $0).path) }
+        guard !missing.isEmpty else { return 0 }
+        for base in config.candidateBaseURLs {
+            let saved = await prefetchMissingArtwork(
+                hashes: missing,
+                artworkCache: artworkCache,
+                baseURL: base,
+                pin: config.pairingPIN
+            )
+            if saved > 0 { return saved }
+        }
+        return 0
+    }
+
+    public func fetchSingleArtwork(
+        hash: String,
+        config: EchoServerConfig,
+        artworkCache: ArtworkCache
+    ) async -> Bool {
+        guard config.isConfigured, !hash.isEmpty else { return false }
+        let dst = artworkCache.thumbnailURL(for: hash)
+        if FileManager.default.fileExists(atPath: dst.path) { return true }
+        let encoded = hash.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? hash
+        guard let (data, _) = try? await requestWithFailover(config: config, path: "/api/v1/artwork/\(encoded)"),
+              !data.isEmpty else {
+            return false
+        }
+        return (try? data.write(to: dst, options: .atomic)) != nil
+    }
 
     private func prefetchMissingArtwork(
         hashes: Set<String>,

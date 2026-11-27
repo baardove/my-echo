@@ -33,6 +33,8 @@ struct SyncedTrack: Identifiable, Codable, Hashable, Sendable {
     var discNumber: Int?
     var year: Int?
     var genre: String?
+    var artistNationality: String?
+    var audience: [String]?
     var duration: TimeInterval
     var format: String
     var fileExtension: String
@@ -171,12 +173,14 @@ struct SyncedAlbumEditorial: Identifiable, Codable, Hashable, Sendable {
     var albumSummary: String?
     var artistSummary: String?
     var artistImageURL: String?
+    var artistNationality: String?
+    var audience: [String]?
     var fetchedAt: Date
 
     var id: String { albumKey }
 
     var hasDisplayableContent: Bool {
-        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || albumFans != nil || artistFans != nil
+        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || albumFans != nil || artistFans != nil || artistNationality != nil || !(audience ?? []).isEmpty
     }
 }
 
@@ -186,12 +190,14 @@ struct SyncedArtistEditorial: Identifiable, Codable, Hashable, Sendable {
     var fans: Int?
     var albumCount: Int?
     var imageURL: String?
+    var artistNationality: String?
+    var audience: [String]?
     var fetchedAt: Date
 
     var id: String { artistKey }
 
     var hasDisplayableContent: Bool {
-        summary != nil || fans != nil || albumCount != nil
+        summary != nil || fans != nil || albumCount != nil || artistNationality != nil || !(audience ?? []).isEmpty
     }
 }
 

@@ -530,6 +530,20 @@ struct ArtistDetailView: View {
                                 }
                                 .font(.system(size: 12.5))
 
+                                let natAud = store.effectiveNationalityAndAudience(forArtistKey: artist.id)
+                                NationalityAudienceBadgeRow(
+                                    scopeLabel: "Artist",
+                                    itemTitle: artist.name,
+                                    nationality: natAud.nationality,
+                                    audience: natAud.audience
+                                ) { newNat, newAud in
+                                    store.setArtistNationalityAndAudience(
+                                        nationality: newNat,
+                                        audience: newAud,
+                                        forArtistKey: artist.id
+                                    )
+                                }
+
                                 HStack(spacing: 10) {
                                     NeoPrimaryButton(title: "Play All", icon: "play.fill") {
                                         store.player.play(tracks: artist.tracks, startingAt: 0)
@@ -1240,47 +1254,63 @@ struct AlbumDetailView: View {
                                 }
                                 .font(.system(size: 12.5))
 
-                                // Interactive 1–5 Star Album Rating Pill
+                                // Interactive 1–5 Star Album Rating Pill + Origin & Audience Badge
                                 HStack(spacing: 8) {
-                                    let explicitRating = store.explicitAlbumRating(for: album) ?? 0
-                                    let avgTrackRating = store.averageTrackRating(for: album)
-                                    StarRatingControl(
-                                        rating: explicitRating,
-                                        derivedAverage: avgTrackRating,
-                                        starSize: 13,
-                                        spacing: 3,
-                                        showEmptyWhenUnrated: true,
-                                        labelPrefix: "Album Rating"
-                                    ) { newRating in
-                                        store.setAlbumRating(newRating, for: album)
+                                    HStack(spacing: 8) {
+                                        let explicitRating = store.explicitAlbumRating(for: album) ?? 0
+                                        let avgTrackRating = store.averageTrackRating(for: album)
+                                        StarRatingControl(
+                                            rating: explicitRating,
+                                            derivedAverage: avgTrackRating,
+                                            starSize: 13,
+                                            spacing: 3,
+                                            showEmptyWhenUnrated: true,
+                                            labelPrefix: "Album Rating"
+                                        ) { newRating in
+                                            store.setAlbumRating(newRating, for: album)
+                                        }
+                                        if explicitRating > 0 {
+                                            Text("\(explicitRating)/5")
+                                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(EchoTheme.hiResGold)
+                                        } else if let avgTrackRating {
+                                            Text(String(format: "Tracks avg %.1f★", avgTrackRating))
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(EchoTheme.textSecondary)
+                                        } else {
+                                            Text("Rate album")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(EchoTheme.textMuted)
+                                        }
                                     }
-                                    if explicitRating > 0 {
-                                        Text("\(explicitRating)/5")
-                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(EchoTheme.hiResGold)
-                                    } else if let avgTrackRating {
-                                        Text(String(format: "Tracks avg %.1f★", avgTrackRating))
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundStyle(EchoTheme.textSecondary)
-                                    } else {
-                                        Text("Rate album")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(EchoTheme.textMuted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4.5)
+                                    .background(Color.black.opacity(0.32))
+                                    .clipShape(RoundedRectangle(cornerRadius: EchoTheme.radiusSmall))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: EchoTheme.radiusSmall)
+                                            .strokeBorder(
+                                                (store.explicitAlbumRating(for: album) ?? 0) > 0
+                                                    ? EchoTheme.hiResGold.opacity(0.45)
+                                                    : EchoTheme.border,
+                                                lineWidth: 1
+                                            )
+                                    )
+
+                                    let albNatAud = store.effectiveNationalityAndAudience(for: album)
+                                    NationalityAudienceBadgeRow(
+                                        scopeLabel: "Album",
+                                        itemTitle: "\(album.title) — \(album.artist)",
+                                        nationality: albNatAud.nationality,
+                                        audience: albNatAud.audience
+                                    ) { newNat, newAud in
+                                        store.setAlbumNationalityAndAudience(
+                                            nationality: newNat,
+                                            audience: newAud,
+                                            forAlbumKey: album.id
+                                        )
                                     }
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4.5)
-                                .background(Color.black.opacity(0.32))
-                                .clipShape(RoundedRectangle(cornerRadius: EchoTheme.radiusSmall))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: EchoTheme.radiusSmall)
-                                        .strokeBorder(
-                                            (store.explicitAlbumRating(for: album) ?? 0) > 0
-                                                ? EchoTheme.hiResGold.opacity(0.45)
-                                                : EchoTheme.border,
-                                            lineWidth: 1
-                                        )
-                                )
 
                                 if let samplePath {
                                     HStack(spacing: 6) {

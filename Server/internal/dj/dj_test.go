@@ -214,6 +214,75 @@ func TestMatchesProfileEraBPMStarsAndAutoRefill(t *testing.T) {
 	}
 }
 
+func TestMatchesProfileWithContextNationalityAndAudience(t *testing.T) {
+	nor := "Norwegian"
+	trWalker := db.TrackRecord{
+		TrackKey:    "tr-walker",
+		Title:       "Faded",
+		Artist:      "Alan Walker",
+		AlbumArtist: "Alan Walker",
+		Album:       "Different World",
+	}
+	trVamp := db.TrackRecord{
+		TrackKey:    "tr-vamp",
+		Title:       "Tir n'a Noir",
+		Artist:      "Vamp",
+		AlbumArtist: "Vamp",
+		Album:       "God morgen, søster",
+	}
+
+	artWalker := db.ArtistEditorial{
+		ArtistKey:         "alan walker",
+		ArtistNationality: &nor,
+		Audience:          []string{"International"},
+	}
+	artVamp := db.ArtistEditorial{
+		ArtistKey:         "vamp",
+		ArtistNationality: &nor,
+		Audience:          []string{"Norwegian"},
+	}
+
+	// Profile: Norwegian audience only -> matches Vamp, rejects Alan Walker
+	profNorAud := config.DJProfile{
+		ID:        "norsk-publikum",
+		Name:      "Norsk Publikum",
+		Audiences: []string{"Norwegian"},
+	}
+	if MatchesProfileWithContext(trWalker, profNorAud, db.TrackAnalysis{}, db.AlbumEditorial{}, artWalker, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Alan Walker (International audience) to NOT match Norwegian-audience profile")
+	}
+	if !MatchesProfileWithContext(trVamp, profNorAud, db.TrackAnalysis{}, db.AlbumEditorial{}, artVamp, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Vamp (Norwegian audience) to match Norwegian-audience profile")
+	}
+
+	// Profile: Norwegian origin artists with International audience -> matches Alan Walker, rejects Vamp
+	profNorGlobal := config.DJProfile{
+		ID:            "norwegian-global",
+		Name:          "Norwegian Global Hits",
+		Nationalities: []string{"Norwegian"},
+		Audiences:     []string{"International"},
+	}
+	if !MatchesProfileWithContext(trWalker, profNorGlobal, db.TrackAnalysis{}, db.AlbumEditorial{}, artWalker, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Alan Walker to match Norwegian origin + International audience profile")
+	}
+	if MatchesProfileWithContext(trVamp, profNorGlobal, db.TrackAnalysis{}, db.AlbumEditorial{}, artVamp, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Vamp to NOT match International audience profile")
+	}
+
+	// Profile: ExcludeAudiences=["Norwegian"] -> rejects Vamp, allows Alan Walker
+	profNoNor := config.DJProfile{
+		ID:               "no-norwegian-audience",
+		Name:             "International Only",
+		ExcludeAudiences: []string{"Norwegian"},
+	}
+	if !MatchesProfileWithContext(trWalker, profNoNor, db.TrackAnalysis{}, db.AlbumEditorial{}, artWalker, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Alan Walker to pass ExcludeAudiences=[Norwegian]")
+	}
+	if MatchesProfileWithContext(trVamp, profNoNor, db.TrackAnalysis{}, db.AlbumEditorial{}, artVamp, db.SharedTrackStats{}, nil, nil) {
+		t.Fatalf("expected Vamp to be excluded by ExcludeAudiences=[Norwegian]")
+	}
+}
+
 func TestTrimTTSTailArtifactRemovesEOSDigitalBurst(t *testing.T) {
 	const sr = 24000
 	// Build 2.0s speech + 0.30s silence + 0.20s loud digital noise burst at EOF (exact Gemini 3.8 TTS EOS bug signature)

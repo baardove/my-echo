@@ -8,6 +8,8 @@ public enum SearchField: String, Sendable, Equatable {
     case year
     case format
     case rating
+    case nationality
+    case audience
 
     public static func fromPrefix(_ raw: String) -> SearchField? {
         switch raw.lowercased() {
@@ -18,6 +20,8 @@ public enum SearchField: String, Sendable, Equatable {
         case "year": return .year
         case "format", "codec": return .format
         case "rating", "stars", "star": return .rating
+        case "nationality", "nasjonality", "origin", "country": return .nationality
+        case "audience", "listeners": return .audience
         default: return nil
         }
     }
@@ -47,6 +51,8 @@ public struct SearchFieldValues: Sendable {
     public let year: String
     public let format: String
     public let rating: Double?
+    public let artistNationality: String
+    public let audience: String
 
     public init(
         track: String = "",
@@ -56,7 +62,9 @@ public struct SearchFieldValues: Sendable {
         genre: String = "",
         year: String = "",
         format: String = "",
-        rating: Double? = nil
+        rating: Double? = nil,
+        artistNationality: String = "",
+        audience: String = ""
     ) {
         self.track = track
         self.artist = artist
@@ -66,9 +74,16 @@ public struct SearchFieldValues: Sendable {
         self.year = year
         self.format = format
         self.rating = rating
+        self.artistNationality = artistNationality
+        self.audience = audience
     }
 
-    public init(from trackModel: Track, rating: Int? = nil) {
+    public init(
+        from trackModel: Track,
+        rating: Int? = nil,
+        artistNationality: String? = nil,
+        audience: [String] = []
+    ) {
         let dispArtist = trackModel.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? trackModel.effectiveArtist
             : trackModel.artist
@@ -80,6 +95,9 @@ public struct SearchFieldValues: Sendable {
         self.year = trackModel.year.map(String.init) ?? ""
         self.format = trackModel.format.displayBadge.lowercased()
         self.rating = rating.map(Double.init)
+        self.artistNationality = (artistNationality ?? trackModel.artistNationality ?? "").lowercased()
+        let audList = audience.isEmpty ? (trackModel.audience ?? []) : audience
+        self.audience = audList.joined(separator: " ").lowercased()
     }
 
     public func contains(_ needle: String, in field: SearchField?) -> Bool {
@@ -96,6 +114,12 @@ public struct SearchFieldValues: Sendable {
             return !year.isEmpty && year.contains(needle)
         case .format:
             return !format.isEmpty && format.contains(needle)
+        case .nationality:
+            let norm = NationalityInference.normalizeNationality(needle)?.lowercased() ?? needle
+            return !artistNationality.isEmpty && (artistNationality.contains(needle) || artistNationality.contains(norm))
+        case .audience:
+            let norm = NationalityInference.normalizeNationality(needle)?.lowercased() ?? needle
+            return !audience.isEmpty && (audience.contains(needle) || audience.contains(norm))
         case .rating:
             guard let r = rating, r > 0 else { return false }
             let trimmed = needle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +142,8 @@ public struct SearchFieldValues: Sendable {
                 || albumArtist.contains(needle)
                 || album.contains(needle)
                 || genre.contains(needle)
+                || (!artistNationality.isEmpty && artistNationality.contains(needle))
+                || (!audience.isEmpty && audience.contains(needle))
                 || (!year.isEmpty && year.contains(needle))
                 || (!format.isEmpty && format.contains(needle))
         }
@@ -288,9 +314,19 @@ public struct SearchQueryTerms: Sendable, Equatable {
         return true
     }
 
-    public func matches(track: Track, rating: Int? = nil) -> Bool {
+    public func matches(
+        track: Track,
+        rating: Int? = nil,
+        artistNationality: String? = nil,
+        audience: [String] = []
+    ) -> Bool {
         if isEmpty { return true }
-        return matches(values: SearchFieldValues(from: track, rating: rating))
+        return matches(values: SearchFieldValues(
+            from: track,
+            rating: rating,
+            artistNationality: artistNationality,
+            audience: audience
+        ))
     }
 
     /// Fallback matcher for unstructured lists of fields (e.g. podcasts or playlists).

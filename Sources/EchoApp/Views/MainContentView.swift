@@ -233,6 +233,7 @@ struct MainContentView: View {
                         get: { store.minStarRating },
                         set: { store.minStarRating = $0 }
                     ))
+                    TopBarAudienceFilterPill()
                 }
             }
 

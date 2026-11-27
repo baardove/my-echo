@@ -90,6 +90,7 @@ struct ArtworkView: View {
     var iconSize: CGFloat = 28
 
     var body: some View {
+        let _ = ArtworkImageLoader.shared.revision
         let r = min(cornerRadius, 8)
         Group {
             if let img = ArtworkImageLoader.shared.image(forHash: hash, artworkCache: artworkCache) {
@@ -525,6 +526,360 @@ struct TopBarStarFilterPill: View {
                 ? "Showing items rated at least \(minStars) star\(minStars == 1 ? "" : "s"). Click \(minStars)★ again or × to clear."
                 : "Filter search by minimum star rating (at least 1–5 stars)."
         )
+    }
+}
+
+/// Compact top-bar pill for filtering Artists, Albums, and Tracks by Listener Audience or Artist Nationality.
+struct TopBarAudienceFilterPill: View {
+    @Environment(EchoStore.self) private var store
+
+    private var isActive: Bool {
+        !store.selectedAudienceFilter.isEmpty || !store.selectedNationalityFilter.isEmpty
+    }
+
+    private var pillLabel: String {
+        var parts: [String] = []
+        if !store.selectedAudienceFilter.isEmpty {
+            parts.append("Audience: \(store.selectedAudienceFilter)")
+        }
+        if !store.selectedNationalityFilter.isEmpty {
+            parts.append("Origin: \(store.selectedNationalityFilter)")
+        }
+        return parts.isEmpty ? "Audience" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            NeoMenuButton(items: {
+                var items: [NeoMenuItem] = []
+                if isActive {
+                    items.append(.action(title: "Clear Origin & Audience Filters", icon: "xmark.circle") {
+                        store.selectedAudienceFilter = ""
+                        store.selectedNationalityFilter = ""
+                    })
+                    items.append(.divider)
+                }
+
+                let audiences = store.availableAudiences
+                let audienceOptions = audiences.isEmpty
+                    ? Array(NationalityInference.commonPresets.prefix(8))
+                    : audiences
+                items.append(.action(
+                    title: "All Audiences",
+                    icon: "globe",
+                    isSelected: store.selectedAudienceFilter.isEmpty
+                ) {
+                    store.selectedAudienceFilter = ""
+                })
+                for aud in audienceOptions.prefix(16) {
+                    items.append(.action(
+                        title: "Audience: \(aud)",
+                        icon: "person.2.fill",
+                        isSelected: store.selectedAudienceFilter.caseInsensitiveCompare(aud) == .orderedSame
+                    ) {
+                        store.selectedAudienceFilter =
+                            (store.selectedAudienceFilter.caseInsensitiveCompare(aud) == .orderedSame) ? "" : aud
+                    })
+                }
+
+                items.append(.divider)
+                let nationalities = store.availableNationalities
+                let natOptions = nationalities.isEmpty
+                    ? NationalityInference.commonPresets.filter { $0 != "International" && $0 != "Nordic" }.prefix(8).map { $0 }
+                    : nationalities
+                items.append(.action(
+                    title: "All Artist Origins",
+                    icon: "flag",
+                    isSelected: store.selectedNationalityFilter.isEmpty
+                ) {
+                    store.selectedNationalityFilter = ""
+                })
+                for nat in natOptions.prefix(16) {
+                    items.append(.action(
+                        title: "Origin: \(nat)",
+                        icon: "mappin.and.ellipse",
+                        isSelected: store.selectedNationalityFilter.caseInsensitiveCompare(nat) == .orderedSame
+                    ) {
+                        store.selectedNationalityFilter =
+                            (store.selectedNationalityFilter.caseInsensitiveCompare(nat) == .orderedSame) ? "" : nat
+                    })
+                }
+                return items
+            }) { isHovered in
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isActive ? EchoTheme.neoCyan : EchoTheme.textSecondary)
+                    Text(pillLabel)
+                        .font(.system(size: 11, weight: isActive ? .bold : .medium))
+                        .foregroundStyle(isActive ? EchoTheme.textPrimary : EchoTheme.textSecondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(EchoTheme.textMuted)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    ZStack {
+                        EchoTheme.surfaceElevated.opacity(0.88)
+                        if isActive { EchoTheme.neoCyan.opacity(0.14) }
+                        else if isHovered { EchoTheme.neoCyan.opacity(0.06) }
+                    }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: EchoTheme.radiusControl, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: EchoTheme.radiusControl, style: .continuous)
+                        .strokeBorder(
+                            isActive
+                                ? EchoTheme.neoCyan.opacity(0.85)
+                                : (isHovered ? EchoTheme.neoCyan.opacity(0.50) : EchoTheme.border.opacity(0.9)),
+                            lineWidth: 1
+                        )
+                )
+            }
+
+            if isActive {
+                Button {
+                    store.selectedAudienceFilter = ""
+                    store.selectedNationalityFilter = ""
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(EchoTheme.textMuted)
+                        .frame(width: 20, height: 26)
+                        .background(EchoTheme.surfaceElevated.opacity(0.88))
+                        .clipShape(RoundedRectangle(cornerRadius: EchoTheme.radiusControl, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: EchoTheme.radiusControl, style: .continuous)
+                                .strokeBorder(EchoTheme.neoCyan.opacity(0.55), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Clear Origin & Audience filter.")
+            }
+        }
+        .fixedSize()
+        .help("Filter library by listener audience (e.g. Norwegian, International) or artist origin nationality. You can also search with `audience:` or `nationality:`.")
+    }
+}
+
+/// Interactive badge row displaying Artist Nationality (origin) and Listener Audience, with click-to-edit popover.
+struct NationalityAudienceBadgeRow: View {
+    let scopeLabel: String
+    let itemTitle: String
+    let nationality: String?
+    let audience: [String]
+    var compact: Bool = false
+    let onSave: (String?, [String]) -> Void
+
+    @State private var showEditor = false
+    @State private var isHovered = false
+
+    private var hasAnyValue: Bool {
+        (nationality != nil && !(nationality ?? "").isEmpty) || !audience.isEmpty
+    }
+
+    var body: some View {
+        Button {
+            showEditor = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+                    .foregroundStyle(hasAnyValue ? EchoTheme.neoCyan : EchoTheme.textMuted)
+
+                if let nat = nationality, !nat.isEmpty {
+                    HStack(spacing: 3) {
+                        Text("Origin:")
+                            .foregroundStyle(EchoTheme.textMuted)
+                        Text(nat)
+                            .foregroundStyle(EchoTheme.textPrimary)
+                            .fontWeight(.semibold)
+                    }
+                }
+
+                if !audience.isEmpty {
+                    if nationality != nil && !(nationality ?? "").isEmpty {
+                        Text("·")
+                            .foregroundStyle(EchoTheme.textMuted)
+                    }
+                    HStack(spacing: 3) {
+                        Text("Audience:")
+                            .foregroundStyle(EchoTheme.textMuted)
+                        Text(audience.joined(separator: ", "))
+                            .foregroundStyle(EchoTheme.neoCyan)
+                            .fontWeight(.bold)
+                    }
+                }
+
+                if !hasAnyValue {
+                    Text("Set origin & audience")
+                        .foregroundStyle(EchoTheme.textMuted)
+                }
+
+                Image(systemName: "pencil")
+                    .font(.system(size: compact ? 8 : 9, weight: .bold))
+                    .foregroundStyle(isHovered ? EchoTheme.neoCyan : EchoTheme.textMuted.opacity(0.65))
+            }
+            .font(.system(size: compact ? 10 : 11))
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, compact ? 3.5 : 4.5)
+            .background(Color.black.opacity(0.32))
+            .clipShape(RoundedRectangle(cornerRadius: EchoTheme.radiusSmall, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: EchoTheme.radiusSmall, style: .continuous)
+                    .strokeBorder(
+                        hasAnyValue
+                            ? EchoTheme.neoCyan.opacity(isHovered ? 0.85 : 0.45)
+                            : (isHovered ? EchoTheme.neoCyan.opacity(0.55) : EchoTheme.border),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Click to edit Artist Nationality (where the artist is from) and Listener Audience (which nationalities listen to them — e.g. Alan Walker: Origin Norwegian, Audience International).")
+        .popover(isPresented: $showEditor, arrowEdge: .bottom) {
+            NationalityAudienceEditorPopover(
+                scopeLabel: scopeLabel,
+                itemTitle: itemTitle,
+                initialNationality: nationality,
+                initialAudience: audience,
+                onSave: { newNat, newAud in
+                    onSave(newNat, newAud)
+                    showEditor = false
+                },
+                onCancel: {
+                    showEditor = false
+                }
+            )
+        }
+    }
+}
+
+/// Popover form for editing Artist Nationality (origin) and Listener Audience (multi-value + quick preset chips).
+struct NationalityAudienceEditorPopover: View {
+    let scopeLabel: String
+    let itemTitle: String
+    let initialNationality: String?
+    let initialAudience: [String]
+    let onSave: (String?, [String]) -> Void
+    let onCancel: () -> Void
+
+    @State private var nationalityText: String = ""
+    @State private var audienceText: String = ""
+
+    private var parsedAudience: [String] {
+        NationalityInference.normalizeAudienceList(
+            audienceText.split(separator: ",").map { String($0) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(scopeLabel.uppercased()) · ORIGIN & AUDIENCE")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(1.1)
+                    .foregroundStyle(EchoTheme.neoCyan)
+                Text(itemTitle)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(EchoTheme.textPrimary)
+                    .lineLimit(1)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Artist Nationality (Origin)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(EchoTheme.textSecondary)
+                TextField("e.g. Norwegian, British, American, Swedish", text: $nationalityText)
+                    .neoTextField(accent: EchoTheme.neoMint)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Listener Audience (who listens to this)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(EchoTheme.textSecondary)
+                    Spacer()
+                    Text("comma-separated")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(EchoTheme.textMuted)
+                }
+                TextField("e.g. Norwegian, International, Nordic", text: $audienceText)
+                    .neoTextField(accent: EchoTheme.neoCyan)
+                Text("Not about singing language — e.g. Alan Walker is Norwegian, with an International audience.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(EchoTheme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // Quick preset toggle chips for Audience
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 5)], alignment: .leading, spacing: 5) {
+                    ForEach(NationalityInference.commonPresets.prefix(12), id: \.self) { preset in
+                        let selected = parsedAudience.contains(where: { $0.caseInsensitiveCompare(preset) == .orderedSame })
+                        Button {
+                            toggleAudiencePreset(preset)
+                        } label: {
+                            Text(preset)
+                                .font(.system(size: 10, weight: selected ? .bold : .medium))
+                                .foregroundStyle(selected ? EchoTheme.canvas : EchoTheme.textSecondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .frame(maxWidth: .infinity)
+                                .background(selected ? EchoTheme.neoCyan : EchoTheme.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(selected ? EchoTheme.neoCyan : EchoTheme.border, lineWidth: 0.9)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("Clear") {
+                    onSave(nil, [])
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(EchoTheme.dangerCoral)
+
+                Spacer()
+
+                NeoSecondaryButton(title: "Cancel") {
+                    onCancel()
+                }
+                NeoPrimaryButton(title: "Save", icon: "checkmark") {
+                    let normNat = NationalityInference.normalizeNationality(nationalityText)
+                    var normAud = parsedAudience
+                    // If user typed a nationality but left audience blank, default audience to [nationality]
+                    if normAud.isEmpty, let normNat {
+                        normAud = [normNat]
+                    }
+                    onSave(normNat, normAud)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+        .background(EchoTheme.surface)
+        .onAppear {
+            nationalityText = initialNationality ?? ""
+            audienceText = initialAudience.joined(separator: ", ")
+        }
+    }
+
+    private func toggleAudiencePreset(_ preset: String) {
+        var list = parsedAudience
+        if let idx = list.firstIndex(where: { $0.caseInsensitiveCompare(preset) == .orderedSame }) {
+            list.remove(at: idx)
+        } else {
+            list.append(preset)
+        }
+        audienceText = list.joined(separator: ", ")
     }
 }
 
@@ -1296,6 +1651,7 @@ struct TrackRowView: View {
 
     @State private var isHovered = false
     @State private var isReorderDropTargeted = false
+    @State private var showNationalityEditor = false
 
     private var isCurrentlyPlaying: Bool {
         store.player.currentTrack?.id == track.id
@@ -1622,6 +1978,22 @@ struct TrackRowView: View {
         .contextMenu {
             trackMenuItems
         }
+        .popover(isPresented: $showNationalityEditor, arrowEdge: .trailing) {
+            let resolved = store.effectiveNationalityAndAudience(for: track)
+            NationalityAudienceEditorPopover(
+                scopeLabel: "Track",
+                itemTitle: "\(track.title) — \(track.artist)",
+                initialNationality: resolved.nationality,
+                initialAudience: resolved.audience,
+                onSave: { newNat, newAud in
+                    store.setTrackNationalityAndAudience(nationality: newNat, audience: newAud, for: track)
+                    showNationalityEditor = false
+                },
+                onCancel: {
+                    showNationalityEditor = false
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -1713,6 +2085,9 @@ struct TrackRowView: View {
         }
         Button("Fetch Online Popularity") {
             store.fetchPopularity(forTrack: track)
+        }
+        Button("Edit Origin & Audience...") {
+            showNationalityEditor = true
         }
         if store.userPlayCount(for: track) > 0 {
             Button("Reset Play Count (\(store.userPlayCount(for: track)))") {

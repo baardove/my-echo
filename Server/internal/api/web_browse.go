@@ -14,35 +14,38 @@ import (
 
 	"github.com/baardove/my-echo/server/internal/config"
 	"github.com/baardove/my-echo/server/internal/db"
+	"github.com/baardove/my-echo/server/internal/editorial"
 	"github.com/google/uuid"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
 type webTrackDTO struct {
-	ID            string   `json:"id"`
-	Title         string   `json:"title"`
-	Artist        string   `json:"artist"`
-	AlbumArtist   string   `json:"albumArtist"`
-	Album         string   `json:"album"`
-	AlbumKey      string   `json:"albumKey"`
-	TrackNumber   *int     `json:"trackNumber,omitempty"`
-	DiscNumber    *int     `json:"discNumber,omitempty"`
-	Year          *int     `json:"year,omitempty"`
-	Genre         *string  `json:"genre,omitempty"`
-	Duration      float64  `json:"duration"`
-	Format        string   `json:"format"`
-	FormatDetail  string   `json:"formatDetail,omitempty"`
-	IsHiRes       bool     `json:"isHiRes"`
-	ArtworkHash      *string  `json:"artworkHash,omitempty"`
-	ArrivalUnix      int64    `json:"arrivalUnix"`
-	UserRating       int      `json:"userRating"`
-	UserPlayCount    int      `json:"userPlayCount,omitempty"`
-	OnlinePopularity int      `json:"onlinePopularity,omitempty"`
-	BPM              float64  `json:"bpm,omitempty"`
-	VocalStartSec float64  `json:"vocalStartSec,omitempty"`
-	VocalEndSec   float64  `json:"vocalEndSec,omitempty"`
-	Energy        float64  `json:"energy,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
+	ID                string   `json:"id"`
+	Title             string   `json:"title"`
+	Artist            string   `json:"artist"`
+	AlbumArtist       string   `json:"albumArtist"`
+	Album             string   `json:"album"`
+	AlbumKey          string   `json:"albumKey"`
+	TrackNumber       *int     `json:"trackNumber,omitempty"`
+	DiscNumber        *int     `json:"discNumber,omitempty"`
+	Year              *int     `json:"year,omitempty"`
+	Genre             *string  `json:"genre,omitempty"`
+	ArtistNationality string   `json:"artistNationality,omitempty"`
+	Audience          []string `json:"audience,omitempty"`
+	Duration          float64  `json:"duration"`
+	Format            string   `json:"format"`
+	FormatDetail      string   `json:"formatDetail,omitempty"`
+	IsHiRes           bool     `json:"isHiRes"`
+	ArtworkHash       *string  `json:"artworkHash,omitempty"`
+	ArrivalUnix       int64    `json:"arrivalUnix"`
+	UserRating        int      `json:"userRating"`
+	UserPlayCount     int      `json:"userPlayCount,omitempty"`
+	OnlinePopularity  int      `json:"onlinePopularity,omitempty"`
+	BPM               float64  `json:"bpm,omitempty"`
+	VocalStartSec     float64  `json:"vocalStartSec,omitempty"`
+	VocalEndSec       float64  `json:"vocalEndSec,omitempty"`
+	Energy            float64  `json:"energy,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
 }
 
 type webAlbumDTO struct {
@@ -58,14 +61,18 @@ type webAlbumDTO struct {
 	UserRating        int      `json:"userRating"`
 	Genres            []string `json:"genres,omitempty"`
 	Tags              []string `json:"tags,omitempty"`
+	ArtistNationality string   `json:"artistNationality,omitempty"`
+	Audience          []string `json:"audience,omitempty"`
 }
 
 type webArtistDTO struct {
-	ArtistKey   string  `json:"artistKey"`
-	Name        string  `json:"name"`
-	AlbumCount  int     `json:"albumCount"`
-	TrackCount  int     `json:"trackCount"`
-	ArtworkHash *string `json:"artworkHash,omitempty"`
+	ArtistKey         string   `json:"artistKey"`
+	Name              string   `json:"name"`
+	AlbumCount        int      `json:"albumCount"`
+	TrackCount        int      `json:"trackCount"`
+	ArtworkHash       *string  `json:"artworkHash,omitempty"`
+	ArtistNationality string   `json:"artistNationality,omitempty"`
+	Audience          []string `json:"audience,omitempty"`
 }
 
 type webPlaylistDTO struct {
@@ -169,18 +176,21 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
 	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
 	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
+	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
+	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
 	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
 	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
 
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenresByAlb := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
 
 	var items []webTrackDTO
 	tokens := parseSimpleTokens(query)
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
-		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, albEdMap, artEdMap)
 		if minRating > 0 && dto.UserRating < minRating {
 			continue
 		}
@@ -194,6 +204,12 @@ func (s *Server) handleWebTracks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", eraFilter) {
+			continue
+		}
+		if nationalityFilter != "" && !matchesNationalityCSV(dto.ArtistNationality, nationalityFilter) {
+			continue
+		}
+		if audienceFilter != "" && !matchesAudienceCSV(dto.Audience, audienceFilter) {
 			continue
 		}
 		if bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < bpmMin) {
@@ -302,6 +318,8 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
 	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
 	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
+	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
+	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
 
 	tracks, err := s.store.LoadAllTracks()
 	if err != nil {
@@ -312,6 +330,9 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 	albRatingMap := s.loadAlbumRatingsMap()
 	trackRatingMap := s.loadTrackRatingsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
+	statsMap := s.loadTrackStatsMap()
 
 	byKey := make(map[string]*webAlbumDTO)
 	artistCounts := make(map[string]map[string]int)
@@ -370,19 +391,39 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 
 	// Merge editorial release dates (YYYY-MM-DD) & genres for exact release sorting & filtering
 	edReleaseByAlb := make(map[string]string)
-	if eds, err := s.store.ListAlbumEditorial(); err == nil {
-		for _, ed := range eds {
-			k := strings.ToLower(ed.AlbumKey)
-			if ed.ReleaseDate != nil && strings.TrimSpace(*ed.ReleaseDate) != "" {
-				edReleaseByAlb[k] = strings.TrimSpace(*ed.ReleaseDate)
-			}
-			if gset, ok := albGenreSet[k]; ok {
-				for _, g := range ed.Genres {
-					if strings.TrimSpace(g) != "" {
-						gset[strings.TrimSpace(g)] = true
-					}
+	for k, ed := range albEdMap {
+		if ed.ReleaseDate != nil && strings.TrimSpace(*ed.ReleaseDate) != "" {
+			edReleaseByAlb[k] = strings.TrimSpace(*ed.ReleaseDate)
+		}
+		if gset, ok := albGenreSet[k]; ok {
+			for _, g := range ed.Genres {
+				if strings.TrimSpace(g) != "" {
+					gset[strings.TrimSpace(g)] = true
 				}
 			}
+		}
+	}
+
+	// Collect any track-level nationality/audience overrides per album as fallback
+	albTrackNat := make(map[string]string)
+	albTrackAud := make(map[string][]string)
+	for _, tr := range tracks {
+		ak := strings.ToLower(strings.TrimSpace(tr.Album))
+		if ak == "" {
+			ak = "unknown album"
+		}
+		st, _ := lookupTrackStats(statsMap, tr)
+		if albTrackNat[ak] == "" {
+			if st.ArtistNationality != nil && strings.TrimSpace(*st.ArtistNationality) != "" {
+				albTrackNat[ak] = editorial.NormalizeNationality(*st.ArtistNationality)
+			} else if tr.ArtistNationality != nil && strings.TrimSpace(*tr.ArtistNationality) != "" {
+				albTrackNat[ak] = editorial.NormalizeNationality(*tr.ArtistNationality)
+			}
+		}
+		if len(st.Audience) > 0 {
+			albTrackAud[ak] = editorial.NormalizeAudienceList(append(albTrackAud[ak], st.Audience...))
+		} else if len(tr.Audience) > 0 {
+			albTrackAud[ak] = editorial.NormalizeAudienceList(append(albTrackAud[ak], tr.Audience...))
 		}
 	}
 
@@ -402,6 +443,24 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 		} else if bestArtist != "" {
 			alb.Artist = bestArtist
 		}
+		albEd := albEdMap[key]
+		artEd := artEdMap[editorial.PrimaryArtistKey(alb.Artist)]
+		albNat, albAud := editorial.ResolveEffectiveNationalityAudience(
+			nil, nil, nil, nil,
+			albEd.ArtistNationality, albEd.Audience, albEd.ArtistSummary, albEd.ArtistFans,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		if albNat == "" {
+			albNat = albTrackNat[key]
+		}
+		if len(albAud) == 0 {
+			albAud = albTrackAud[key]
+		}
+		if len(albAud) == 0 && albNat != "" {
+			albAud = []string{albNat}
+		}
+		alb.ArtistNationality = albNat
+		alb.Audience = albAud
 		if rd, ok := edReleaseByAlb[key]; ok {
 			alb.ReleaseDate = rd
 			if alb.Year == nil && len(rd) >= 4 {
@@ -460,8 +519,14 @@ func (s *Server) handleWebAlbums(w http.ResponseWriter, r *http.Request) {
 		if eraFilter != "" && !yearMatchesEraCSV(alb.Year, alb.ReleaseDate, eraFilter) {
 			continue
 		}
+		if nationalityFilter != "" && !matchesNationalityCSV(alb.ArtistNationality, nationalityFilter) {
+			continue
+		}
+		if audienceFilter != "" && !matchesAudienceCSV(alb.Audience, audienceFilter) {
+			continue
+		}
 
-		if query != "" && !strings.Contains(strings.ToLower(alb.Title), query) && !strings.Contains(strings.ToLower(alb.Artist), query) {
+		if query != "" && !strings.Contains(strings.ToLower(alb.Title), query) && !strings.Contains(strings.ToLower(alb.Artist), query) && !strings.Contains(strings.ToLower(alb.ArtistNationality), query) && !matchesAudienceCSV(alb.Audience, query) {
 			continue
 		}
 		albums = append(albums, *alb)
@@ -529,14 +594,15 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenresByAlb := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
 	albRatingMap := s.loadAlbumRatingsMap()
 
 	var matched []webTrackDTO
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
 		if dto.AlbumKey == key {
-			enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
+			enrichTrackDTO(&dto, tr, statsMap, analysisMap, albEdMap, artEdMap)
 			matched = append(matched, dto)
 		}
 	}
@@ -564,31 +630,49 @@ func (s *Server) handleWebAlbumDetail(w http.ResponseWriter, r *http.Request) {
 		return strings.ToLower(matched[i].Title) < strings.ToLower(matched[j].Title)
 	})
 
-	var editorial *db.AlbumEditorial
-	if eds, err := s.store.ListAlbumEditorial(); err == nil {
-		for _, ed := range eds {
-			if strings.ToLower(ed.AlbumKey) == key {
-				copyEd := ed
-				editorial = &copyEd
-				break
-			}
-		}
+	var editorialObj *db.AlbumEditorial
+	if ed, ok := albEdMap[key]; ok {
+		copyEd := ed
+		editorialObj = &copyEd
 	}
-	if editorial == nil && s.editorial != nil && len(matched) > 0 {
-		editorial = s.editorial.EnsureAlbum(r.Context(), key, matched[0].AlbumArtist, matched[0].Album)
+	if editorialObj == nil && s.editorial != nil && len(matched) > 0 {
+		editorialObj = s.editorial.EnsureAlbum(r.Context(), key, matched[0].AlbumArtist, matched[0].Album)
 	}
+	var albNatPtr *string
+	var albAudList []string
+	var albArtSummary *string
+	var albArtFans *int
+	if editorialObj != nil {
+		albNatPtr = editorialObj.ArtistNationality
+		albAudList = editorialObj.Audience
+		albArtSummary = editorialObj.ArtistSummary
+		albArtFans = editorialObj.ArtistFans
+	}
+	var artEd db.ArtistEditorial
+	if len(matched) > 0 {
+		artEd = artEdMap[editorial.PrimaryArtistKey(matched[0].AlbumArtist)]
+	}
+	effNat, effAud := editorial.ResolveEffectiveNationalityAudience(
+		nil, nil, nil, nil,
+		albNatPtr, albAudList, albArtSummary, albArtFans,
+		artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+	)
 
 	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
-		"albumKey":   key,
-		"userRating": albRatingMap[key],
-		"tracks":     matched,
-		"editorial":  editorial,
+		"albumKey":          key,
+		"userRating":        albRatingMap[key],
+		"artistNationality": effNat,
+		"audience":          effAud,
+		"tracks":            matched,
+		"editorial":         editorialObj,
 	})
 }
 
 func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
+	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	if offset < 0 {
 		offset = 0
@@ -606,6 +690,8 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	artEdMap := s.loadArtistEditorialMap()
+	albEdMap := s.loadAlbumEditorialMap()
 
 	type acc struct {
 		dto    webArtistDTO
@@ -637,7 +723,45 @@ func (s *Server) handleWebArtists(w http.ResponseWriter, r *http.Request) {
 	var out []webArtistDTO
 	for _, a := range byKey {
 		a.dto.AlbumCount = len(a.albums)
-		if query != "" && !strings.Contains(strings.ToLower(a.dto.Name), query) {
+		artEd := artEdMap[editorial.PrimaryArtistKey(a.dto.Name)]
+		if artEd.ArtistKey == "" {
+			artEd = artEdMap[a.dto.ArtistKey]
+		}
+		var albNat *string
+		var albAud []string
+		var albSum *string
+		var albFans *int
+		for ak := range a.albums {
+			if ed, ok := albEdMap[ak]; ok {
+				if albNat == nil && ed.ArtistNationality != nil {
+					albNat = ed.ArtistNationality
+				}
+				if len(albAud) == 0 && len(ed.Audience) > 0 {
+					albAud = ed.Audience
+				}
+				if albSum == nil && ed.ArtistSummary != nil {
+					albSum = ed.ArtistSummary
+				}
+				if albFans == nil && ed.ArtistFans != nil {
+					albFans = ed.ArtistFans
+				}
+			}
+		}
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			nil, nil, nil, nil,
+			albNat, albAud, albSum, albFans,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		a.dto.ArtistNationality = nat
+		a.dto.Audience = aud
+
+		if nationalityFilter != "" && !matchesNationalityCSV(a.dto.ArtistNationality, nationalityFilter) {
+			continue
+		}
+		if audienceFilter != "" && !matchesAudienceCSV(a.dto.Audience, audienceFilter) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(a.dto.Name), query) && !strings.Contains(strings.ToLower(a.dto.ArtistNationality), query) && !matchesAudienceCSV(a.dto.Audience, query) {
 			continue
 		}
 		out = append(out, a.dto)
@@ -675,12 +799,13 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenresByAlb := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
 	var matched []webTrackDTO
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
 		if strings.ToLower(dto.AlbumArtist) == key || strings.ToLower(dto.Artist) == key {
-			enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
+			enrichTrackDTO(&dto, tr, statsMap, analysisMap, albEdMap, artEdMap)
 			matched = append(matched, dto)
 		}
 	}
@@ -720,10 +845,27 @@ func (s *Server) handleWebArtistDetail(w http.ResponseWriter, r *http.Request) {
 	if artistEditorial == nil && s.editorial != nil && len(matched) > 0 {
 		artistEditorial = s.editorial.EnsureArtist(r.Context(), key, matched[0].AlbumArtist)
 	}
+	var artNatPtr *string
+	var artAudList []string
+	var artSumPtr *string
+	var artFansPtr *int
+	if artistEditorial != nil {
+		artNatPtr = artistEditorial.ArtistNationality
+		artAudList = artistEditorial.Audience
+		artSumPtr = artistEditorial.Summary
+		artFansPtr = artistEditorial.Fans
+	}
+	effNat, effAud := editorial.ResolveEffectiveNationalityAudience(
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		artNatPtr, artAudList, artSumPtr, artFansPtr,
+	)
 	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
-		"artistKey": key,
-		"tracks":    matched,
-		"editorial": artistEditorial,
+		"artistKey":         key,
+		"artistNationality": effNat,
+		"audience":          effAud,
+		"tracks":            matched,
+		"editorial":         artistEditorial,
 	})
 }
 
@@ -736,11 +878,12 @@ func (s *Server) handleWebPlaylists(w http.ResponseWriter, r *http.Request) {
 	tracks, _ := s.store.LoadAllTracks()
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenresByAlb := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
 	byID := make(map[string]webTrackDTO, len(tracks)*2)
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
-		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, albEdMap, artEdMap)
 		byID[dto.ID] = dto
 		byID[tr.TrackKey] = dto
 		if tr.LegacyID != "" {
@@ -817,12 +960,18 @@ func parseSimpleTokens(raw string) []simpleToken {
 			f := strings.ToLower(tok[:c])
 			v := strings.ToLower(strings.TrimSpace(tok[c+1:]))
 			switch f {
-			case "artist", "track", "title", "album", "genre", "year", "format", "tag", "stars", "rating":
+			case "artist", "track", "title", "album", "genre", "year", "format", "tag", "stars", "rating", "nationality", "nasjonality", "country", "origin", "audience", "listeners":
 				if f == "title" {
 					f = "track"
 				}
 				if f == "rating" {
 					f = "stars"
+				}
+				if f == "nasjonality" || f == "country" || f == "origin" {
+					f = "nationality"
+				}
+				if f == "listeners" {
+					f = "audience"
 				}
 				t.field = f
 				t.val = v
@@ -853,6 +1002,7 @@ func matchesWebTokens(dto webTrackDTO, scope string, tokens []simpleToken) bool 
 		yearS = strconv.Itoa(*dto.Year)
 	}
 	fmtL := strings.ToLower(dto.Format)
+	natL := strings.ToLower(dto.ArtistNationality)
 
 	matchField := func(field, needle string) bool {
 		switch field {
@@ -866,6 +1016,11 @@ func matchesWebTokens(dto webTrackDTO, scope string, tokens []simpleToken) bool 
 			return trackMatchesGenre(dto, needle)
 		case "tag":
 			return trackMatchesTag(dto, needle)
+		case "nationality":
+			norm := strings.ToLower(editorial.NormalizeNationality(needle))
+			return natL != "" && (strings.Contains(natL, needle) || (norm != "" && strings.Contains(natL, norm)))
+		case "audience":
+			return matchesAudienceCSV(dto.Audience, needle)
 		case "stars":
 			minR, _ := strconv.Atoi(strings.TrimSuffix(needle, "+"))
 			return dto.UserRating >= minR
@@ -879,6 +1034,8 @@ func matchesWebTokens(dto webTrackDTO, scope string, tokens []simpleToken) bool 
 				strings.Contains(albArtistL, needle) ||
 				strings.Contains(albumL, needle) ||
 				strings.Contains(genreL, needle) ||
+				(natL != "" && strings.Contains(natL, needle)) ||
+				matchesAudienceCSV(dto.Audience, needle) ||
 				trackMatchesTag(dto, needle) ||
 				(yearS != "" && strings.Contains(yearS, needle))
 		}
@@ -947,16 +1104,99 @@ func (s *Server) handleWebRate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Provide trackId or albumKey"})
 }
 
+func (s *Server) handleWebMetadata(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		TrackID           string   `json:"trackId"`
+		AlbumKey          string   `json:"albumKey"`
+		ArtistKey         string   `json:"artistKey"`
+		ArtistNationality string   `json:"artistNationality"`
+		Audience          []string `json:"audience"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32_768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	normNat := editorial.NormalizeNationality(req.ArtistNationality)
+	var natPtr *string
+	if normNat != "" {
+		natPtr = &normNat
+	}
+	normAud := editorial.NormalizeAudienceList(req.Audience)
+	if len(normAud) == 0 && normNat != "" {
+		// Leave empty if explicitly cleared with no nationality; otherwise default happens at read time if left empty
+	}
+
+	if tid := strings.TrimSpace(req.TrackID); tid != "" {
+		st, err := s.store.SetTrackNationalityAudience(tid, natPtr, normAud)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"trackId":           st.TrackID,
+			"artistNationality": normNat,
+			"audience":          normAud,
+		})
+		return
+	}
+	if ak := strings.ToLower(strings.TrimSpace(req.AlbumKey)); ak != "" {
+		ed, err := s.store.SetAlbumNationalityAudience(ak, natPtr, normAud)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.snap != nil {
+			go func() { _, _ = s.snap.BuildEditorialBundle() }()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"albumKey":          ed.AlbumKey,
+			"artistNationality": normNat,
+			"audience":          normAud,
+		})
+		return
+	}
+	if artKey := strings.ToLower(strings.TrimSpace(req.ArtistKey)); artKey != "" {
+		ed, err := s.store.SetArtistNationalityAudience(artKey, natPtr, normAud)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.snap != nil {
+			go func() { _, _ = s.snap.BuildEditorialBundle() }()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"artistKey":         ed.ArtistKey,
+			"artistNationality": normNat,
+			"audience":          normAud,
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Provide trackId, albumKey, or artistKey"})
+}
+
 func (s *Server) handleWebFacets(w http.ResponseWriter, r *http.Request) {
 	tracks, _ := s.store.LoadAllTracks()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenres := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
+	statsMap := s.loadTrackStatsMap()
 	ratingMap := s.loadTrackRatingsMap()
 
 	genreCnt := make(map[string]int)
 	genreDisp := make(map[string]string)
 	tagCnt := make(map[string]int)
 	tagDisp := make(map[string]string)
+	natCnt := make(map[string]int)
+	natDisp := make(map[string]string)
+	audCnt := make(map[string]int)
+	audDisp := make(map[string]string)
 	ratedTracks := 0
 
 	addFacet := func(cnt map[string]int, disp map[string]string, val string) {
@@ -976,8 +1216,27 @@ func (s *Server) handleWebFacets(w http.ResponseWriter, r *http.Request) {
 			addFacet(genreCnt, genreDisp, *tr.Genre)
 		}
 		albKey := strings.ToLower(strings.TrimSpace(tr.Album))
-		for _, g := range edGenres[albKey] {
+		albEd := albEdMap[albKey]
+		for _, g := range albEd.Genres {
 			addFacet(genreCnt, genreDisp, g)
+		}
+		artKey := editorial.PrimaryArtistKey(tr.AlbumArtist)
+		if artKey == "" {
+			artKey = editorial.PrimaryArtistKey(tr.Artist)
+		}
+		artEd := artEdMap[artKey]
+		st, _ := lookupTrackStats(statsMap, tr)
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			st.ArtistNationality, st.Audience,
+			tr.ArtistNationality, tr.Audience,
+			albEd.ArtistNationality, albEd.Audience, albEd.ArtistSummary, albEd.ArtistFans,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		if nat != "" {
+			addFacet(natCnt, natDisp, nat)
+		}
+		for _, a := range aud {
+			addFacet(audCnt, audDisp, a)
 		}
 		if tr.Year != nil && *tr.Year >= 1950 {
 			addFacet(tagCnt, tagDisp, fmt.Sprintf("%ds", (*tr.Year/10)*10))
@@ -1021,12 +1280,80 @@ func (s *Server) handleWebFacets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeMaybeGzipJSON(w, r, http.StatusOK, map[string]any{
-		"genres":        topKeys(genreCnt, genreDisp, 40),
-		"tags":          topKeys(tagCnt, tagDisp, 36),
-		"ratedTracks":   ratedTracks,
-		"analyzedCount": len(analysisMap),
-		"totalTracks":   len(tracks),
+		"genres":             topKeys(genreCnt, genreDisp, 40),
+		"tags":               topKeys(tagCnt, tagDisp, 36),
+		"nationalities":      topKeys(natCnt, natDisp, 40),
+		"audiences":          topKeys(audCnt, audDisp, 40),
+		"nationalityPresets": editorial.CommonNationalityPresets,
+		"ratedTracks":        ratedTracks,
+		"analyzedCount":      len(analysisMap),
+		"totalTracks":        len(tracks),
 	})
+}
+
+func (s *Server) topLibraryNationalitiesAndAudiences(limit int) ([]string, []string) {
+	tracks, _ := s.store.LoadAllTracks()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
+	statsMap := s.loadTrackStatsMap()
+	natCnt := make(map[string]int)
+	natDisp := make(map[string]string)
+	audCnt := make(map[string]int)
+	audDisp := make(map[string]string)
+	for _, tr := range tracks {
+		albEd := albEdMap[strings.ToLower(strings.TrimSpace(tr.Album))]
+		artKey := editorial.PrimaryArtistKey(tr.AlbumArtist)
+		if artKey == "" {
+			artKey = editorial.PrimaryArtistKey(tr.Artist)
+		}
+		artEd := artEdMap[artKey]
+		st, _ := lookupTrackStats(statsMap, tr)
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			st.ArtistNationality, st.Audience,
+			tr.ArtistNationality, tr.Audience,
+			albEd.ArtistNationality, albEd.Audience, albEd.ArtistSummary, albEd.ArtistFans,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		if nat != "" {
+			k := strings.ToLower(nat)
+			natCnt[k]++
+			if natDisp[k] == "" {
+				natDisp[k] = nat
+			}
+		}
+		for _, a := range aud {
+			k := strings.ToLower(a)
+			audCnt[k]++
+			if audDisp[k] == "" {
+				audDisp[k] = a
+			}
+		}
+	}
+	sortTop := func(cnt map[string]int, disp map[string]string) []string {
+		type kv struct {
+			name string
+			n    int
+		}
+		var arr []kv
+		for k, n := range cnt {
+			arr = append(arr, kv{name: disp[k], n: n})
+		}
+		sort.Slice(arr, func(i, j int) bool {
+			if arr[i].n != arr[j].n {
+				return arr[i].n > arr[j].n
+			}
+			return arr[i].name < arr[j].name
+		})
+		if len(arr) > limit {
+			arr = arr[:limit]
+		}
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			out = append(out, item.name)
+		}
+		return out
+	}
+	return sortTop(natCnt, natDisp), sortTop(audCnt, audDisp)
 }
 
 func (s *Server) loadTrackStatsMap() map[string]db.SharedTrackStats {
@@ -1069,16 +1396,26 @@ func (s *Server) loadAlbumRatingsMap() map[string]int {
 	return m
 }
 
-func (s *Server) loadAlbumEditorialGenresMap() map[string][]string {
+func (s *Server) loadAlbumEditorialMap() map[string]db.AlbumEditorial {
 	eds, err := s.store.ListAlbumEditorial()
 	if err != nil {
 		return nil
 	}
-	m := make(map[string][]string, len(eds))
+	m := make(map[string]db.AlbumEditorial, len(eds))
 	for _, ed := range eds {
-		if len(ed.Genres) > 0 {
-			m[strings.ToLower(ed.AlbumKey)] = ed.Genres
-		}
+		m[strings.ToLower(ed.AlbumKey)] = ed
+	}
+	return m
+}
+
+func (s *Server) loadArtistEditorialMap() map[string]db.ArtistEditorial {
+	eds, err := s.store.ListArtistEditorial()
+	if err != nil {
+		return nil
+	}
+	m := make(map[string]db.ArtistEditorial, len(eds))
+	for _, ed := range eds {
+		m[strings.ToLower(ed.ArtistKey)] = ed
 	}
 	return m
 }
@@ -1119,8 +1456,16 @@ func lookupTrackStats(statsMap map[string]db.SharedTrackStats, tr db.TrackRecord
 	return db.SharedTrackStats{}, false
 }
 
-func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.SharedTrackStats, analysisMap map[string]db.TrackAnalysis, edGenresByAlb map[string][]string) {
-	if st, ok := lookupTrackStats(statsMap, tr); ok {
+func enrichTrackDTO(
+	dto *webTrackDTO,
+	tr db.TrackRecord,
+	statsMap map[string]db.SharedTrackStats,
+	analysisMap map[string]db.TrackAnalysis,
+	albEdMap map[string]db.AlbumEditorial,
+	artEdMap map[string]db.ArtistEditorial,
+) {
+	st, hasStats := lookupTrackStats(statsMap, tr)
+	if hasStats {
 		if st.UserRating != nil && *st.UserRating > 0 {
 			dto.UserRating = *st.UserRating
 		}
@@ -1154,8 +1499,10 @@ func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.
 			addTag(t)
 		}
 	}
-	if edGenresByAlb != nil {
-		for _, g := range edGenresByAlb[dto.AlbumKey] {
+	var albEd db.AlbumEditorial
+	if albEdMap != nil {
+		albEd = albEdMap[dto.AlbumKey]
+		for _, g := range albEd.Genres {
 			if dto.Genre == nil || *dto.Genre == "" {
 				cp := g
 				dto.Genre = &cp
@@ -1163,9 +1510,50 @@ func enrichTrackDTO(dto *webTrackDTO, tr db.TrackRecord, statsMap map[string]db.
 			addTag(g)
 		}
 	}
+	var artEd db.ArtistEditorial
+	if artEdMap != nil {
+		artKey := editorial.PrimaryArtistKey(dto.AlbumArtist)
+		if artKey == "" {
+			artKey = editorial.PrimaryArtistKey(dto.Artist)
+		}
+		artEd = artEdMap[artKey]
+	}
+	dto.ArtistNationality, dto.Audience = editorial.ResolveEffectiveNationalityAudience(
+		st.ArtistNationality, st.Audience,
+		tr.ArtistNationality, tr.Audience,
+		albEd.ArtistNationality, albEd.Audience, albEd.ArtistSummary, albEd.ArtistFans,
+		artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+	)
 	if dto.Year != nil && *dto.Year >= 1950 {
 		addTag(fmt.Sprintf("%ds", (*dto.Year/10)*10))
 	}
+}
+
+func matchesNationalityCSV(nat string, csv string) bool {
+	if strings.TrimSpace(nat) == "" {
+		return false
+	}
+	natL := strings.ToLower(nat)
+	return matchesAnyCSV(csv, func(want string) bool {
+		norm := strings.ToLower(editorial.NormalizeNationality(want))
+		return strings.Contains(natL, want) || (norm != "" && strings.Contains(natL, norm))
+	})
+}
+
+func matchesAudienceCSV(aud []string, csv string) bool {
+	if len(aud) == 0 {
+		return false
+	}
+	return matchesAnyCSV(csv, func(want string) bool {
+		norm := strings.ToLower(editorial.NormalizeNationality(want))
+		for _, a := range aud {
+			aL := strings.ToLower(a)
+			if strings.Contains(aL, want) || (norm != "" && strings.Contains(aL, norm)) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func trackMatchesGenre(dto webTrackDTO, needle string) bool {
@@ -1205,6 +1593,8 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 	genreFilter := strings.ToLower(strings.TrimSpace(q.Get("genre")))
 	tagFilter := strings.ToLower(strings.TrimSpace(q.Get("tag")))
 	eraFilter := strings.ToLower(strings.TrimSpace(q.Get("era")))
+	nationalityFilter := strings.ToLower(strings.TrimSpace(q.Get("nationality")))
+	audienceFilter := strings.ToLower(strings.TrimSpace(q.Get("audience")))
 	bpmMin, _ := strconv.ParseFloat(q.Get("bpmMin"), 64)
 	bpmMax, _ := strconv.ParseFloat(q.Get("bpmMax"), 64)
 
@@ -1216,13 +1606,14 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 
 	statsMap := s.loadTrackStatsMap()
 	analysisMap, _ := s.store.ListTrackAnalysisMap()
-	edGenresByAlb := s.loadAlbumEditorialGenresMap()
+	albEdMap := s.loadAlbumEditorialMap()
+	artEdMap := s.loadArtistEditorialMap()
 	tokens := parseSimpleTokens(query)
 
 	var pool []webTrackDTO
 	for _, tr := range tracks {
 		dto := toWebTrack(tr)
-		enrichTrackDTO(&dto, tr, statsMap, analysisMap, edGenresByAlb)
+		enrichTrackDTO(&dto, tr, statsMap, analysisMap, albEdMap, artEdMap)
 		if minRating > 0 && dto.UserRating < minRating {
 			continue
 		}
@@ -1236,6 +1627,12 @@ func (s *Server) handleWebRandomQueue(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if eraFilter != "" && !yearMatchesEraCSV(dto.Year, "", eraFilter) {
+			continue
+		}
+		if nationalityFilter != "" && !matchesNationalityCSV(dto.ArtistNationality, nationalityFilter) {
+			continue
+		}
+		if audienceFilter != "" && !matchesAudienceCSV(dto.Audience, audienceFilter) {
 			continue
 		}
 		if bpmMin > 0 && (dto.BPM <= 0 || dto.BPM < bpmMin) {

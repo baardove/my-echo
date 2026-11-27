@@ -70,6 +70,8 @@ type ParsedMeta struct {
 	DiscNumber         *int
 	Year               *int
 	Genre              *string
+	ArtistNationality  *string
+	Audience           []string
 	Duration           float64
 	SampleRate         *int
 	BitDepth           *int
@@ -252,6 +254,15 @@ func parseVorbisComments(data []byte, m *ParsedMeta) {
 			if m.Genre == nil {
 				g := v
 				m.Genre = &g
+			}
+		case "ARTIST_NATIONALITY", "NATIONALITY", "ARTIST_COUNTRY":
+			if m.ArtistNationality == nil {
+				n := v
+				m.ArtistNationality = &n
+			}
+		case "AUDIENCE", "LISTENER_NATIONALITY":
+			if len(m.Audience) == 0 {
+				m.Audience = splitTagList(v)
 			}
 		case "METADATA_BLOCK_PICTURE":
 			if raw, err := base64.StdEncoding.DecodeString(v); err == nil {
@@ -1058,6 +1069,16 @@ func mergeFFProbe(ctx context.Context, path string, m *ParsedMeta) {
 		g := tags["genre"]
 		m.Genre = &g
 	}
+	if m.ArtistNationality == nil {
+		if nat := firstNonEmpty(tags["artist_nationality"], tags["nationality"], tags["artist_country"]); nat != "" {
+			m.ArtistNationality = &nat
+		}
+	}
+	if len(m.Audience) == 0 {
+		if aud := firstNonEmpty(tags["audience"], tags["listener_nationality"]); aud != "" {
+			m.Audience = splitTagList(aud)
+		}
+	}
 
 	// Extract embedded cover art via ffmpeg if present (e.g. M4A/ALAC)
 	if len(m.ArtworkData) == 0 && hasAttachedPic {
@@ -1075,22 +1096,66 @@ func mergeFFProbe(ctx context.Context, path string, m *ParsedMeta) {
 
 // --- Folder Artwork & Path Fallback Helpers ---
 
-var folderArtNames = []string{
-	"cover.jpg", "cover.jpeg", "cover.png",
-	"folder.jpg", "folder.jpeg", "folder.png",
-	"front.jpg", "front.jpeg", "front.png",
-	"album.jpg", "album.jpeg", "album.png",
-	"Cover.jpg", "Folder.jpg", "Front.jpg",
+var folderArtPriority = []string{
+	"cover", "folder", "front", "album", "albumart", "artwork",
 }
 
 func FindFolderArtwork(dir string) []byte {
-	for _, name := range folderArtNames {
-		p := filepath.Join(dir, name)
-		if data, err := os.ReadFile(p); err == nil && len(data) > 0 {
-			return data
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var fallbackFile string
+	bestRank := 999
+	bestFile := ""
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "._") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
+			continue
+		}
+		stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+		matchedRank := -1
+		for idx, want := range folderArtPriority {
+			if stem == want || strings.HasPrefix(stem, want) {
+				matchedRank = idx
+				break
+			}
+		}
+		if matchedRank >= 0 && matchedRank < bestRank {
+			bestRank = matchedRank
+			bestFile = name
+		} else if fallbackFile == "" {
+			fallbackFile = name
 		}
 	}
+	chosen := bestFile
+	if chosen == "" {
+		chosen = fallbackFile
+	}
+	if chosen == "" {
+		return nil
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, chosen)); err == nil && len(data) > 0 {
+		return data
+	}
 	return nil
+}
+
+func splitTagList(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == '/' }) {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 var leadingTrackRe = regexp.MustCompile(`^(\d{1,3})\s*[-._)]\s*(.+)$`)

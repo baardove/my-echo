@@ -10,8 +10,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
+
+// CanonicalPlaylistID normalizes valid UUID playlist IDs to canonical UPPERCASE
+// (matching Apple/Swift UUID.uuidString) so case-sensitive SQLite primary keys never
+// store duplicate lowercase/uppercase rows for the same playlist across server & Mac sync.
+func CanonicalPlaylistID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := uuid.Parse(trimmed); err == nil {
+		return strings.ToUpper(u.String())
+	}
+	return trimmed
+}
 
 // TrackRecord is the canonical indexed track stored on My Echo Server and distributed in shards/deltas.
 type TrackRecord struct {
@@ -33,6 +48,8 @@ type TrackRecord struct {
 	DiscNumber         *int       `json:"discNumber,omitempty"`
 	Year               *int       `json:"year,omitempty"`
 	Genre              *string    `json:"genre,omitempty"`
+	ArtistNationality  *string    `json:"artistNationality,omitempty"`
+	Audience           []string   `json:"audience,omitempty"`
 	Duration           float64    `json:"duration"`
 	SampleRate         *int       `json:"sampleRate,omitempty"`
 	BitDepth           *int       `json:"bitDepth,omitempty"`
@@ -105,9 +122,12 @@ type SharedTrackStats struct {
 	OnlinePopularity *int       `json:"onlinePopularity,omitempty"`
 	OnlinePlayCount  *int       `json:"onlinePlayCount,omitempty"`
 	OnlineListeners  *int       `json:"onlineListeners,omitempty"`
-	OnlineSource     *string    `json:"onlineSource,omitempty"`
-	OnlineFetchedAt  *time.Time `json:"onlineFetchedAt,omitempty"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
+	OnlineSource         *string    `json:"onlineSource,omitempty"`
+	OnlineFetchedAt      *time.Time `json:"onlineFetchedAt,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 // SharedAlbumRating mirrors EchoCore AlbumUserRating.
@@ -143,19 +163,25 @@ type AlbumEditorial struct {
 	ArtistFans       *int      `json:"artistFans,omitempty"`
 	ArtistAlbumCount *int      `json:"artistAlbumCount,omitempty"`
 	AlbumSummary     *string   `json:"albumSummary,omitempty"`
-	ArtistSummary    *string   `json:"artistSummary,omitempty"`
-	ArtistImageURL   *string   `json:"artistImageURL,omitempty"`
-	FetchedAt        time.Time `json:"fetchedAt"`
+	ArtistSummary        *string    `json:"artistSummary,omitempty"`
+	ArtistImageURL       *string    `json:"artistImageURL,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	FetchedAt            time.Time  `json:"fetchedAt"`
 }
 
 // ArtistEditorial mirrors EchoCore ArtistEditorialInfo.
 type ArtistEditorial struct {
-	ArtistKey  string    `json:"artistKey"`
-	Summary    *string   `json:"summary,omitempty"`
-	Fans       *int      `json:"fans,omitempty"`
-	AlbumCount *int      `json:"albumCount,omitempty"`
-	ImageURL   *string   `json:"imageURL,omitempty"`
-	FetchedAt  time.Time `json:"fetchedAt"`
+	ArtistKey            string     `json:"artistKey"`
+	Summary              *string    `json:"summary,omitempty"`
+	Fans                 *int       `json:"fans,omitempty"`
+	AlbumCount           *int       `json:"albumCount,omitempty"`
+	ImageURL             *string    `json:"imageURL,omitempty"`
+	ArtistNationality    *string    `json:"artistNationality,omitempty"`
+	Audience             []string   `json:"audience,omitempty"`
+	NationalityUpdatedAt *time.Time `json:"nationalityUpdatedAt,omitempty"`
+	FetchedAt            time.Time  `json:"fetchedAt"`
 }
 
 // TrackAnalysis stores optional deep audio DSP telemetry for DJ Mode & smart stacking:
@@ -337,7 +363,130 @@ func (s *Store) migrate() error {
 	} {
 		_, _ = s.sql.Exec(stmt)
 	}
+	if err := s.deduplicatePlaylists(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func playlistRowBeats(
+	aUpdated int64, aDeleted int, aPl SharedPlaylist, aCanon bool,
+	bUpdated int64, bDeleted int, bPl SharedPlaylist, bCanon bool,
+) bool {
+	if aUpdated != bUpdated {
+		return aUpdated > bUpdated
+	}
+	if aDeleted != bDeleted {
+		return aDeleted > bDeleted
+	}
+	if len(aPl.TrackIDs) != len(bPl.TrackIDs) {
+		return len(aPl.TrackIDs) > len(bPl.TrackIDs)
+	}
+	if (aPl.Description != "") != (bPl.Description != "") {
+		return aPl.Description != ""
+	}
+	return aCanon && !bCanon
+}
+
+func (s *Store) deduplicatePlaylists() error {
+	rows, err := s.sql.Query(`SELECT id, updated_at, deleted, json FROM playlists`)
+	if err != nil {
+		return err
+	}
+	type rawRow struct {
+		id        string
+		updatedAt int64
+		deleted   int
+		rawJSON   string
+		pl        SharedPlaylist
+		validJSON bool
+	}
+	var all []rawRow
+	for rows.Next() {
+		var r rawRow
+		if scanErr := rows.Scan(&r.id, &r.updatedAt, &r.deleted, &r.rawJSON); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		if json.Unmarshal([]byte(r.rawJSON), &r.pl) == nil {
+			r.validJSON = true
+		}
+		all = append(all, r)
+	}
+	_ = rows.Close()
+	if len(all) == 0 {
+		return nil
+	}
+
+	groups := make(map[string][]rawRow, len(all))
+	var order []string
+	for _, r := range all {
+		canon := CanonicalPlaylistID(r.id)
+		key := strings.ToUpper(canon)
+		if _, exists := groups[key]; !exists {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], r)
+	}
+
+	needsWork := false
+	for _, key := range order {
+		grp := groups[key]
+		canon := CanonicalPlaylistID(grp[0].id)
+		if len(grp) > 1 || grp[0].id != canon || (grp[0].validJSON && grp[0].pl.ID != canon) {
+			needsWork = true
+			break
+		}
+	}
+	if !needsWork {
+		return nil
+	}
+
+	tx, err := s.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	for _, key := range order {
+		grp := groups[key]
+		canon := CanonicalPlaylistID(grp[0].id)
+		if len(grp) == 1 && grp[0].id == canon && (!grp[0].validJSON || grp[0].pl.ID == canon) {
+			continue
+		}
+		winner := grp[0]
+		for _, cand := range grp[1:] {
+			if playlistRowBeats(
+				cand.updatedAt, cand.deleted, cand.pl, cand.id == canon,
+				winner.updatedAt, winner.deleted, winner.pl, winner.id == canon,
+			) {
+				winner = cand
+			}
+		}
+		for _, r := range grp {
+			if _, err = tx.Exec(`DELETE FROM playlists WHERE id = ?`, r.id); err != nil {
+				return err
+			}
+		}
+		rawOut := winner.rawJSON
+		if winner.validJSON {
+			winner.pl.ID = canon
+			if b, mErr := json.Marshal(winner.pl); mErr == nil {
+				rawOut = string(b)
+			}
+		}
+		if _, err = tx.Exec(`
+			INSERT INTO playlists (id, updated_at, deleted, json) VALUES (?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at, deleted=excluded.deleted, json=excluded.json
+		`, canon, winner.updatedAt, winner.deleted, rawOut); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpsertLibrary ensures a library row exists.
@@ -717,6 +866,7 @@ func (s *Store) ListPlaylists(includeDeleted bool) ([]SharedPlaylist, error) {
 	}
 	defer rows.Close()
 	var out []SharedPlaylist
+	seenIdx := make(map[string]int)
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
@@ -724,6 +874,24 @@ func (s *Store) ListPlaylists(includeDeleted bool) ([]SharedPlaylist, error) {
 		}
 		var p SharedPlaylist
 		if json.Unmarshal([]byte(raw), &p) == nil {
+			p.ID = CanonicalPlaylistID(p.ID)
+			key := strings.ToUpper(p.ID)
+			if idx, exists := seenIdx[key]; exists {
+				prev := out[idx]
+				prevDel := 0
+				if prev.Deleted {
+					prevDel = 1
+				}
+				curDel := 0
+				if p.Deleted {
+					curDel = 1
+				}
+				if playlistRowBeats(p.UpdatedAt.Unix(), curDel, p, true, prev.UpdatedAt.Unix(), prevDel, prev, true) {
+					out[idx] = p
+				}
+				continue
+			}
+			seenIdx[key] = len(out)
 			out = append(out, p)
 		}
 	}
@@ -743,12 +911,38 @@ func (s *Store) MergePlaylists(incoming []SharedPlaylist) error {
 		}
 	}()
 	for _, p := range incoming {
+		p.ID = CanonicalPlaylistID(p.ID)
+		if p.ID == "" {
+			continue
+		}
+		var hasExisting bool
 		var existingUpdated int64
-		row := tx.QueryRow(`SELECT updated_at FROM playlists WHERE id = ?`, p.ID)
-		if scanErr := row.Scan(&existingUpdated); scanErr == nil {
+		var existingDeleted bool
+		exRows, qErr := tx.Query(`SELECT updated_at, deleted FROM playlists WHERE LOWER(id) = LOWER(?)`, p.ID)
+		if qErr == nil {
+			for exRows.Next() {
+				var u int64
+				var d int
+				if exRows.Scan(&u, &d) == nil {
+					if !hasExisting || u > existingUpdated || (u == existingUpdated && d == 1) {
+						hasExisting = true
+						existingUpdated = u
+						existingDeleted = d != 0
+					}
+				}
+			}
+			_ = exRows.Close()
+		}
+		if hasExisting {
 			if p.UpdatedAt.Unix() < existingUpdated {
 				continue
 			}
+			if p.UpdatedAt.Unix() == existingUpdated && !p.Deleted && existingDeleted {
+				continue
+			}
+		}
+		if _, err = tx.Exec(`DELETE FROM playlists WHERE LOWER(id) = LOWER(?) AND id != ?`, p.ID, p.ID); err != nil {
+			return err
 		}
 		raw, _ := json.Marshal(p)
 		del := 0
@@ -906,6 +1100,33 @@ func (s *Store) MergeTrackStats(incoming []SharedTrackStats) error {
 								merged.OnlineFetchedAt = cur.OnlineFetchedAt
 							}
 						}
+					}
+				}
+				// 5. Per-track ArtistNationality & Audience: independent whole-second LWW
+				var curNatSec, inNatSec int64
+				if cur.NationalityUpdatedAt != nil && cur.NationalityUpdatedAt.Unix() > 0 {
+					curNatSec = cur.NationalityUpdatedAt.Unix()
+				}
+				if item.NationalityUpdatedAt != nil && item.NationalityUpdatedAt.Unix() > 0 {
+					inNatSec = item.NationalityUpdatedAt.Unix()
+				}
+				if curNatSec > inNatSec {
+					merged.ArtistNationality = cur.ArtistNationality
+					merged.Audience = cur.Audience
+					merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
+				} else if inNatSec > curNatSec {
+					merged.ArtistNationality = item.ArtistNationality
+					merged.Audience = item.Audience
+					merged.NationalityUpdatedAt = item.NationalityUpdatedAt
+				} else {
+					if merged.ArtistNationality == nil && cur.ArtistNationality != nil {
+						merged.ArtistNationality = cur.ArtistNationality
+					}
+					if len(merged.Audience) == 0 && len(cur.Audience) > 0 {
+						merged.Audience = cur.Audience
+					}
+					if merged.NationalityUpdatedAt == nil {
+						merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
 					}
 				}
 			}
@@ -1101,17 +1322,82 @@ func (s *Store) MergeAlbumEditorial(incoming []AlbumEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
-		var existingFetched int64
-		if scanErr := tx.QueryRow(`SELECT fetched_at FROM album_editorial WHERE album_key = ?`, item.AlbumKey).Scan(&existingFetched); scanErr == nil {
-			if item.FetchedAt.Unix() < existingFetched {
-				continue
+		item.AlbumKey = strings.ToLower(strings.TrimSpace(item.AlbumKey))
+		if item.AlbumKey == "" {
+			continue
+		}
+		merged := item
+		var existingRaw string
+		if scanErr := tx.QueryRow(`SELECT json FROM album_editorial WHERE album_key = ?`, item.AlbumKey).Scan(&existingRaw); scanErr == nil {
+			var cur AlbumEditorial
+			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
+				// Pick newer fetchedAt base for online editorial fields
+				if item.FetchedAt.Unix() < cur.FetchedAt.Unix() {
+					merged = cur
+				} else {
+					// Preserve non-empty existing fields if incoming is partial (e.g. manual metadata-only edit)
+					if merged.ReleaseDate == nil {
+						merged.ReleaseDate = cur.ReleaseDate
+					}
+					if merged.Label == nil {
+						merged.Label = cur.Label
+					}
+					if len(merged.Genres) == 0 {
+						merged.Genres = cur.Genres
+					}
+					if merged.AlbumFans == nil {
+						merged.AlbumFans = cur.AlbumFans
+					}
+					if merged.ArtistFans == nil {
+						merged.ArtistFans = cur.ArtistFans
+					}
+					if merged.ArtistAlbumCount == nil {
+						merged.ArtistAlbumCount = cur.ArtistAlbumCount
+					}
+					if merged.AlbumSummary == nil {
+						merged.AlbumSummary = cur.AlbumSummary
+					}
+					if merged.ArtistSummary == nil {
+						merged.ArtistSummary = cur.ArtistSummary
+					}
+					if merged.ArtistImageURL == nil {
+						merged.ArtistImageURL = cur.ArtistImageURL
+					}
+				}
+				// Independently resolve ArtistNationality & Audience by NationalityUpdatedAt (manual edits beat auto-refresh!)
+				var curNatSec, inNatSec int64
+				if cur.NationalityUpdatedAt != nil && cur.NationalityUpdatedAt.Unix() > 0 {
+					curNatSec = cur.NationalityUpdatedAt.Unix()
+				}
+				if item.NationalityUpdatedAt != nil && item.NationalityUpdatedAt.Unix() > 0 {
+					inNatSec = item.NationalityUpdatedAt.Unix()
+				}
+				if curNatSec > inNatSec {
+					merged.ArtistNationality = cur.ArtistNationality
+					merged.Audience = cur.Audience
+					merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
+				} else if inNatSec > curNatSec {
+					merged.ArtistNationality = item.ArtistNationality
+					merged.Audience = item.Audience
+					merged.NationalityUpdatedAt = item.NationalityUpdatedAt
+				} else {
+					if merged.ArtistNationality == nil && cur.ArtistNationality != nil {
+						merged.ArtistNationality = cur.ArtistNationality
+					}
+					if len(merged.Audience) == 0 && len(cur.Audience) > 0 {
+						merged.Audience = cur.Audience
+					}
+					if merged.NationalityUpdatedAt == nil {
+						merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
+					}
+				}
 			}
 		}
-		raw, _ := json.Marshal(item)
+		raw, _ := json.Marshal(merged)
 		_, err = tx.Exec(`
 			INSERT INTO album_editorial (album_key, fetched_at, json) VALUES (?, ?, ?)
 			ON CONFLICT(album_key) DO UPDATE SET fetched_at=excluded.fetched_at, json=excluded.json
-		`, item.AlbumKey, item.FetchedAt.Unix(), string(raw))
+		`, merged.AlbumKey, merged.FetchedAt.Unix(), string(raw))
 		if err != nil {
 			return err
 		}
@@ -1154,17 +1440,64 @@ func (s *Store) MergeArtistEditorial(incoming []ArtistEditorial) error {
 		}
 	}()
 	for _, item := range incoming {
-		var existingFetched int64
-		if scanErr := tx.QueryRow(`SELECT fetched_at FROM artist_editorial WHERE artist_key = ?`, item.ArtistKey).Scan(&existingFetched); scanErr == nil {
-			if item.FetchedAt.Unix() < existingFetched {
-				continue
+		item.ArtistKey = strings.ToLower(strings.TrimSpace(item.ArtistKey))
+		if item.ArtistKey == "" {
+			continue
+		}
+		merged := item
+		var existingRaw string
+		if scanErr := tx.QueryRow(`SELECT json FROM artist_editorial WHERE artist_key = ?`, item.ArtistKey).Scan(&existingRaw); scanErr == nil {
+			var cur ArtistEditorial
+			if json.Unmarshal([]byte(existingRaw), &cur) == nil {
+				if item.FetchedAt.Unix() < cur.FetchedAt.Unix() {
+					merged = cur
+				} else {
+					if merged.Summary == nil {
+						merged.Summary = cur.Summary
+					}
+					if merged.Fans == nil {
+						merged.Fans = cur.Fans
+					}
+					if merged.AlbumCount == nil {
+						merged.AlbumCount = cur.AlbumCount
+					}
+					if merged.ImageURL == nil {
+						merged.ImageURL = cur.ImageURL
+					}
+				}
+				var curNatSec, inNatSec int64
+				if cur.NationalityUpdatedAt != nil && cur.NationalityUpdatedAt.Unix() > 0 {
+					curNatSec = cur.NationalityUpdatedAt.Unix()
+				}
+				if item.NationalityUpdatedAt != nil && item.NationalityUpdatedAt.Unix() > 0 {
+					inNatSec = item.NationalityUpdatedAt.Unix()
+				}
+				if curNatSec > inNatSec {
+					merged.ArtistNationality = cur.ArtistNationality
+					merged.Audience = cur.Audience
+					merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
+				} else if inNatSec > curNatSec {
+					merged.ArtistNationality = item.ArtistNationality
+					merged.Audience = item.Audience
+					merged.NationalityUpdatedAt = item.NationalityUpdatedAt
+				} else {
+					if merged.ArtistNationality == nil && cur.ArtistNationality != nil {
+						merged.ArtistNationality = cur.ArtistNationality
+					}
+					if len(merged.Audience) == 0 && len(cur.Audience) > 0 {
+						merged.Audience = cur.Audience
+					}
+					if merged.NationalityUpdatedAt == nil {
+						merged.NationalityUpdatedAt = cur.NationalityUpdatedAt
+					}
+				}
 			}
 		}
-		raw, _ := json.Marshal(item)
+		raw, _ := json.Marshal(merged)
 		_, err = tx.Exec(`
 			INSERT INTO artist_editorial (artist_key, fetched_at, json) VALUES (?, ?, ?)
 			ON CONFLICT(artist_key) DO UPDATE SET fetched_at=excluded.fetched_at, json=excluded.json
-		`, item.ArtistKey, item.FetchedAt.Unix(), string(raw))
+		`, merged.ArtistKey, merged.FetchedAt.Unix(), string(raw))
 		if err != nil {
 			return err
 		}
@@ -1319,5 +1652,94 @@ func (s *Store) SetAlbumRating(albumKey string, rating int) (SharedAlbumRating, 
 		INSERT INTO album_ratings (album_key, updated_at, deleted, json) VALUES (?, ?, ?, ?)
 		ON CONFLICT(album_key) DO UPDATE SET updated_at=excluded.updated_at, deleted=excluded.deleted, json=excluded.json
 	`, item.AlbumKey, item.UpdatedAt.Unix(), del, string(raw))
+	return item, err
+}
+
+func (s *Store) SetTrackNationalityAudience(trackID string, nationality *string, audience []string) (SharedTrackStats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var item SharedTrackStats
+	var existingRaw string
+	if err := s.sql.QueryRow(`SELECT json FROM track_stats WHERE track_id = ?`, trackID).Scan(&existingRaw); err == nil {
+		_ = json.Unmarshal([]byte(existingRaw), &item)
+	}
+	item.TrackID = trackID
+	if nationality != nil && strings.TrimSpace(*nationality) != "" {
+		v := strings.TrimSpace(*nationality)
+		item.ArtistNationality = &v
+	} else {
+		item.ArtistNationality = nil
+	}
+	item.Audience = audience
+	now := time.Now().UTC()
+	item.NationalityUpdatedAt = &now
+	raw, _ := json.Marshal(item)
+	_, err := s.sql.Exec(`
+		INSERT INTO track_stats (track_id, updated_at, json) VALUES (?, ?, ?)
+		ON CONFLICT(track_id) DO UPDATE SET updated_at=excluded.updated_at, json=excluded.json
+	`, item.TrackID, item.UpdatedAt.Unix(), string(raw))
+	return item, err
+}
+
+func (s *Store) SetAlbumNationalityAudience(albumKey string, nationality *string, audience []string) (AlbumEditorial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(albumKey))
+	var item AlbumEditorial
+	var existingRaw string
+	if err := s.sql.QueryRow(`SELECT json FROM album_editorial WHERE album_key = ?`, key).Scan(&existingRaw); err == nil {
+		_ = json.Unmarshal([]byte(existingRaw), &item)
+	}
+	item.AlbumKey = key
+	if item.Genres == nil {
+		item.Genres = []string{}
+	}
+	if nationality != nil && strings.TrimSpace(*nationality) != "" {
+		v := strings.TrimSpace(*nationality)
+		item.ArtistNationality = &v
+	} else {
+		item.ArtistNationality = nil
+	}
+	item.Audience = audience
+	now := time.Now().UTC()
+	item.NationalityUpdatedAt = &now
+	if item.FetchedAt.IsZero() {
+		item.FetchedAt = now
+	}
+	raw, _ := json.Marshal(item)
+	_, err := s.sql.Exec(`
+		INSERT INTO album_editorial (album_key, fetched_at, json) VALUES (?, ?, ?)
+		ON CONFLICT(album_key) DO UPDATE SET fetched_at=excluded.fetched_at, json=excluded.json
+	`, item.AlbumKey, item.FetchedAt.Unix(), string(raw))
+	return item, err
+}
+
+func (s *Store) SetArtistNationalityAudience(artistKey string, nationality *string, audience []string) (ArtistEditorial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(artistKey))
+	var item ArtistEditorial
+	var existingRaw string
+	if err := s.sql.QueryRow(`SELECT json FROM artist_editorial WHERE artist_key = ?`, key).Scan(&existingRaw); err == nil {
+		_ = json.Unmarshal([]byte(existingRaw), &item)
+	}
+	item.ArtistKey = key
+	if nationality != nil && strings.TrimSpace(*nationality) != "" {
+		v := strings.TrimSpace(*nationality)
+		item.ArtistNationality = &v
+	} else {
+		item.ArtistNationality = nil
+	}
+	item.Audience = audience
+	now := time.Now().UTC()
+	item.NationalityUpdatedAt = &now
+	if item.FetchedAt.IsZero() {
+		item.FetchedAt = now
+	}
+	raw, _ := json.Marshal(item)
+	_, err := s.sql.Exec(`
+		INSERT INTO artist_editorial (artist_key, fetched_at, json) VALUES (?, ?, ?)
+		ON CONFLICT(artist_key) DO UPDATE SET fetched_at=excluded.fetched_at, json=excluded.json
+	`, item.ArtistKey, item.FetchedAt.Unix(), string(raw))
 	return item, err
 }

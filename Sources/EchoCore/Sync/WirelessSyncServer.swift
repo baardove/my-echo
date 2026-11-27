@@ -15,6 +15,8 @@ public struct WirelessSyncTrack: Identifiable, Codable, Hashable, Sendable {
     public var discNumber: Int?
     public var year: Int?
     public var genre: String?
+    public var artistNationality: String?
+    public var audience: [String]?
     public var duration: TimeInterval
     public var format: String
     public var fileExtension: String
@@ -35,6 +37,8 @@ public struct WirelessSyncTrack: Identifiable, Codable, Hashable, Sendable {
         self.discNumber = track.discNumber
         self.year = track.year
         self.genre = track.genre
+        self.artistNationality = track.artistNationality
+        self.audience = track.audience
         self.duration = track.duration
         self.format = track.format.rawValue
         let ext = (track.filePath as NSString).pathExtension.lowercased()

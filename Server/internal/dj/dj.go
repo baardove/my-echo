@@ -948,9 +948,16 @@ func (e *Engine) pickTracksForProfile(allTracks []db.TrackRecord, prof *config.D
 	for _, ed := range edList {
 		edByAlb[strings.ToLower(ed.AlbumKey)] = ed
 	}
+	artEdList, _ := e.store.ListArtistEditorial()
+	artEdByKey := make(map[string]db.ArtistEditorial, len(artEdList))
+	for _, ed := range artEdList {
+		artEdByKey[strings.ToLower(ed.ArtistKey)] = ed
+	}
 	statsList, _ := e.store.ListTrackStats()
 	trackRating := make(map[string]int, len(statsList))
+	statsByTrack := make(map[string]db.SharedTrackStats, len(statsList))
 	for _, st := range statsList {
+		statsByTrack[st.TrackID] = st
 		if st.UserRating != nil && *st.UserRating > 0 {
 			trackRating[st.TrackID] = *st.UserRating
 		}
@@ -968,8 +975,18 @@ func (e *Engine) pickTracksForProfile(allTracks []db.TrackRecord, prof *config.D
 		if excludeTrackIDs != nil && (excludeTrackIDs[tr.EffectiveID()] || excludeTrackIDs[tr.TrackKey]) {
 			continue
 		}
-		if prof != nil && !MatchesProfile(tr, *prof, analysisMap[tr.TrackKey], edByAlb[strings.ToLower(strings.TrimSpace(tr.Album))], trackRating, albRating) {
-			continue
+		if prof != nil {
+			trStats := statsByTrack[tr.EffectiveID()]
+			if trStats.TrackID == "" {
+				trStats = statsByTrack[tr.TrackKey]
+			}
+			artKey := editorial.PrimaryArtistKey(tr.AlbumArtist)
+			if artKey == "" {
+				artKey = editorial.PrimaryArtistKey(tr.Artist)
+			}
+			if !MatchesProfileWithContext(tr, *prof, analysisMap[tr.TrackKey], edByAlb[strings.ToLower(strings.TrimSpace(tr.Album))], artEdByKey[artKey], trStats, trackRating, albRating) {
+				continue
+			}
 		}
 		pool = append(pool, tr)
 	}
@@ -1000,6 +1017,20 @@ func MatchesProfile(
 	prof config.DJProfile,
 	an db.TrackAnalysis,
 	ed db.AlbumEditorial,
+	trackRating map[string]int,
+	albRating map[string]int,
+) bool {
+	return MatchesProfileWithContext(tr, prof, an, ed, db.ArtistEditorial{}, db.SharedTrackStats{}, trackRating, albRating)
+}
+
+// MatchesProfileWithContext evaluates a track against a DJProfile including Artist Nationality & Audience cascades.
+func MatchesProfileWithContext(
+	tr db.TrackRecord,
+	prof config.DJProfile,
+	an db.TrackAnalysis,
+	ed db.AlbumEditorial,
+	artEd db.ArtistEditorial,
+	trStats db.SharedTrackStats,
 	trackRating map[string]int,
 	albRating map[string]int,
 ) bool {
@@ -1159,6 +1190,66 @@ func MatchesProfile(
 				return false
 			}
 			if prof.MaxBPM > 0 && an.BPM > prof.MaxBPM {
+				return false
+			}
+		}
+	}
+
+	// Artist Nationality & Audience checks
+	if len(prof.Nationalities) > 0 || len(prof.Audiences) > 0 || len(prof.ExcludeAudiences) > 0 {
+		nat, aud := editorial.ResolveEffectiveNationalityAudience(
+			trStats.ArtistNationality, trStats.Audience,
+			tr.ArtistNationality, tr.Audience,
+			ed.ArtistNationality, ed.Audience, ed.ArtistSummary, ed.ArtistFans,
+			artEd.ArtistNationality, artEd.Audience, artEd.Summary, artEd.Fans,
+		)
+		natL := strings.ToLower(nat)
+		if len(prof.Nationalities) > 0 {
+			hit := false
+			for _, want := range prof.Nationalities {
+				wL := strings.ToLower(editorial.NormalizeNationality(want))
+				if wL != "" && natL != "" && (natL == wL || strings.Contains(natL, wL)) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				return false
+			}
+		}
+		if len(prof.ExcludeAudiences) > 0 {
+			for _, ex := range prof.ExcludeAudiences {
+				exL := strings.ToLower(editorial.NormalizeNationality(ex))
+				if exL == "" {
+					continue
+				}
+				for _, a := range aud {
+					aL := strings.ToLower(a)
+					if aL == exL || strings.Contains(aL, exL) {
+						return false
+					}
+				}
+			}
+		}
+		if len(prof.Audiences) > 0 {
+			hit := false
+			for _, want := range prof.Audiences {
+				wL := strings.ToLower(editorial.NormalizeNationality(want))
+				if wL == "" {
+					continue
+				}
+				for _, a := range aud {
+					aL := strings.ToLower(a)
+					if aL == wL || strings.Contains(aL, wL) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+			}
+			if !hit {
 				return false
 			}
 		}
@@ -1891,6 +1982,12 @@ func (e *Engine) formatTrackFacts(ctx context.Context, tr DJTrackInfo, fromLidar
 	if tr.Genre != nil && strings.TrimSpace(*tr.Genre) != "" {
 		sb.WriteString(fmt.Sprintf("- Genre Tag: %s\n", strings.TrimSpace(*tr.Genre)))
 		tags = append(tags, strings.TrimSpace(*tr.Genre))
+	}
+	if strings.TrimSpace(tr.ArtistNationality) != "" {
+		sb.WriteString(fmt.Sprintf("- Artist Nationality: %s\n", strings.TrimSpace(tr.ArtistNationality)))
+	}
+	if len(tr.Audience) > 0 {
+		sb.WriteString(fmt.Sprintf("- Listener Audience: %s\n", strings.Join(tr.Audience, ", ")))
 	}
 	if tr.IsHiRes && tr.FormatDetail != "" {
 		sb.WriteString(fmt.Sprintf("- Audio Quality: Hi-Res %s %s\n", tr.Format, tr.FormatDetail))

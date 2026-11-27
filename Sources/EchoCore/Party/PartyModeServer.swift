@@ -647,7 +647,7 @@ public struct PartyTrackCatalog: Sendable {
                 case .track: titleHits += 1
                 case .artist: artistHits += 1
                 case .album: albumHits += 1
-                case .genre, .year, .format, .rating: metaHits += 1
+                case .genre, .year, .format, .rating, .nationality, .audience: metaHits += 1
                 }
             } else {
                 if entry.titleLower.contains(clause.text) { titleHits += 1 }

@@ -209,6 +209,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public var discNumber: Int?
     public var year: Int?
     public var genre: String?
+    public var artistNationality: String?
+    public var audience: [String]?
     public var duration: TimeInterval
     public var sampleRate: Int?
     public var bitDepth: Int?
@@ -240,6 +242,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         discNumber: Int? = nil,
         year: Int? = nil,
         genre: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
         duration: TimeInterval = 0,
         sampleRate: Int? = nil,
         bitDepth: Int? = nil,
@@ -267,6 +271,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.discNumber = discNumber
         self.year = year
         self.genre = genre
+        self.artistNationality = artistNationality
+        self.audience = audience
         self.duration = duration
         self.sampleRate = sampleRate
         self.bitDepth = bitDepth
@@ -991,6 +997,12 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
     /// Source identifier ("deezer", "lastfm", etc.)
     public var onlineSource: String?
     public var onlineFetchedAt: Date?
+    /// Optional per-track override for Artist Nationality (where the artist is from)
+    public var artistNationality: String?
+    /// Optional per-track override for Listener Audience (which nationalities listen to this track)
+    public var audience: [String]?
+    /// Timestamp of the last explicit local or synced change to `artistNationality` / `audience`
+    public var nationalityUpdatedAt: Date?
     /// Last modification timestamp across any synced field in this record.
     public var updatedAt: Date?
 
@@ -1007,6 +1019,9 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
         onlineSource: String? = nil,
         onlineFetchedAt: Date? = nil,
         ratingUpdatedAt: Date? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
+        nationalityUpdatedAt: Date? = nil,
         updatedAt: Date? = nil
     ) {
         self.trackID = trackID
@@ -1019,6 +1034,9 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
         self.onlineSource = onlineSource
         self.onlineFetchedAt = onlineFetchedAt
         self.ratingUpdatedAt = ratingUpdatedAt
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.nationalityUpdatedAt = nationalityUpdatedAt
         self.updatedAt = updatedAt
     }
 
@@ -1086,6 +1104,9 @@ public struct AlbumEditorialInfo: Identifiable, Codable, Hashable, Sendable {
     public var albumSummary: String?
     public var artistSummary: String?
     public var artistImageURL: String?
+    public var artistNationality: String?
+    public var audience: [String]
+    public var nationalityUpdatedAt: Date?
     public var fetchedAt: Date
 
     public var id: String { albumKey }
@@ -1101,6 +1122,9 @@ public struct AlbumEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         albumSummary: String? = nil,
         artistSummary: String? = nil,
         artistImageURL: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String] = [],
+        nationalityUpdatedAt: Date? = nil,
         fetchedAt: Date = Date()
     ) {
         self.albumKey = albumKey
@@ -1113,12 +1137,15 @@ public struct AlbumEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         self.albumSummary = albumSummary
         self.artistSummary = artistSummary
         self.artistImageURL = artistImageURL
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.nationalityUpdatedAt = nationalityUpdatedAt
         self.fetchedAt = fetchedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case albumKey, releaseDate, label, genres, albumFans, artistFans, artistAlbumCount
-        case albumSummary, artistSummary, artistImageURL, fetchedAt
+        case albumSummary, artistSummary, artistImageURL, artistNationality, audience, nationalityUpdatedAt, fetchedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1133,6 +1160,9 @@ public struct AlbumEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         albumSummary = try c.decodeIfPresent(String.self, forKey: .albumSummary)
         artistSummary = try c.decodeIfPresent(String.self, forKey: .artistSummary)
         artistImageURL = try c.decodeIfPresent(String.self, forKey: .artistImageURL)
+        artistNationality = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        audience = try c.decodeIfPresent([String].self, forKey: .audience) ?? []
+        nationalityUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .nationalityUpdatedAt)
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? Date()
     }
 
@@ -1141,7 +1171,7 @@ public struct AlbumEditorialInfo: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var hasDisplayableContent: Bool {
-        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || albumFans != nil || artistFans != nil
+        albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || albumFans != nil || artistFans != nil || artistNationality != nil || !audience.isEmpty
     }
 }
 
@@ -1154,6 +1184,9 @@ public struct ArtistEditorialInfo: Identifiable, Codable, Hashable, Sendable {
     public var fans: Int?
     public var albumCount: Int?
     public var imageURL: String?
+    public var artistNationality: String?
+    public var audience: [String]
+    public var nationalityUpdatedAt: Date?
     public var fetchedAt: Date
 
     public var id: String { artistKey }
@@ -1164,6 +1197,9 @@ public struct ArtistEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         fans: Int? = nil,
         albumCount: Int? = nil,
         imageURL: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String] = [],
+        nationalityUpdatedAt: Date? = nil,
         fetchedAt: Date = Date()
     ) {
         self.artistKey = artistKey
@@ -1171,11 +1207,14 @@ public struct ArtistEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         self.fans = fans
         self.albumCount = albumCount
         self.imageURL = imageURL
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.nationalityUpdatedAt = nationalityUpdatedAt
         self.fetchedAt = fetchedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case artistKey, summary, fans, albumCount, imageURL, fetchedAt
+        case artistKey, summary, fans, albumCount, imageURL, artistNationality, audience, nationalityUpdatedAt, fetchedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1185,6 +1224,9 @@ public struct ArtistEditorialInfo: Identifiable, Codable, Hashable, Sendable {
         fans = try c.decodeIfPresent(Int.self, forKey: .fans)
         albumCount = try c.decodeIfPresent(Int.self, forKey: .albumCount)
         imageURL = try c.decodeIfPresent(String.self, forKey: .imageURL)
+        artistNationality = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        audience = try c.decodeIfPresent([String].self, forKey: .audience) ?? []
+        nationalityUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .nationalityUpdatedAt)
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? Date()
     }
 
@@ -1193,6 +1235,6 @@ public struct ArtistEditorialInfo: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var hasDisplayableContent: Bool {
-        summary != nil || fans != nil || albumCount != nil
+        summary != nil || fans != nil || albumCount != nil || artistNationality != nil || !audience.isEmpty
     }
 }

@@ -641,11 +641,18 @@ enum Formatters {
     }
 }
 
+@Observable
 @MainActor
 final class ArtworkImageLoader {
     static let shared = ArtworkImageLoader()
     private let imageCache = NSCache<NSString, NSImage>()
     private let colorCache = NSCache<NSString, NSColor>()
+    private var requestedMissing: [String: Date] = [:]
+
+    /// Incremented whenever missing artwork is fetched/extracted in the background so SwiftUI ArtworkViews live-refresh!
+    var revision: Int = 0
+    /// Optional async hook wired by EchoStore to fetch missing artwork from Echo Server or re-extract from local files.
+    @ObservationIgnored var onMissingArtwork: ((String) -> Void)?
 
     init() {
         imageCache.countLimit = 1500
@@ -653,17 +660,46 @@ final class ArtworkImageLoader {
     }
 
     func image(forHash hash: String?, artworkCache: ArtworkCache) -> NSImage? {
-        guard let hash else { return nil }
+        guard let hash, !hash.isEmpty else { return nil }
         let key = hash as NSString
         if let cached = imageCache.object(forKey: key) {
             return cached
         }
         guard let data = artworkCache.loadThumbnailData(for: hash),
               let img = NSImage(data: data) else {
+            triggerMissingArtworkFetchIfNeeded(hash: hash)
             return nil
         }
         imageCache.setObject(img, forKey: key)
         return img
+    }
+
+    private func triggerMissingArtworkFetchIfNeeded(hash: String) {
+        guard let handler = onMissingArtwork else { return }
+        let now = Date()
+        if let last = requestedMissing[hash], now.timeIntervalSince(last) < 45 {
+            return
+        }
+        requestedMissing[hash] = now
+        DispatchQueue.main.async {
+            handler(hash)
+        }
+    }
+
+    func notifyArtworkAvailable(hashes: [String] = []) {
+        for h in hashes {
+            imageCache.removeObject(forKey: h as NSString)
+            colorCache.removeObject(forKey: h as NSString)
+            requestedMissing.removeValue(forKey: h)
+        }
+        revision &+= 1
+    }
+
+    func invalidateAll() {
+        imageCache.removeAllObjects()
+        colorCache.removeAllObjects()
+        requestedMissing.removeAll()
+        revision &+= 1
     }
 
     func dominantColor(forHash hash: String?, artworkCache: ArtworkCache) -> Color {

@@ -37,6 +37,9 @@ enum EditorialInfoFetcher {
         let albumSummary = await albumWikiTask
         let artistSummary = await artistWikiTask
         let now = Date()
+        let inferred = isVarious
+            ? (nationality: nil as String?, audience: [String]())
+            : NationalityInference.inferNationalityAndAudience(summary: artistSummary, artistFans: dz.artistFans)
 
         let albumInfo = AlbumEditorialInfo(
             albumKey: albumKey,
@@ -49,6 +52,8 @@ enum EditorialInfoFetcher {
             albumSummary: albumSummary,
             artistSummary: artistSummary,
             artistImageURL: dz.artistImageURL,
+            artistNationality: inferred.nationality,
+            audience: inferred.audience,
             fetchedAt: now
         )
 
@@ -58,6 +63,8 @@ enum EditorialInfoFetcher {
             fans: dz.artistFans,
             albumCount: dz.artistAlbumCount,
             imageURL: dz.artistImageURL,
+            artistNationality: inferred.nationality,
+            audience: inferred.audience,
             fetchedAt: now
         )
 
@@ -79,12 +86,15 @@ enum EditorialInfoFetcher {
         )
         let dz = await dzTask
         let summary = await wikiTask
+        let inferred = NationalityInference.inferNationalityAndAudience(summary: summary, artistFans: dz.fans)
         return ArtistEditorialInfo(
             artistKey: artistKey.lowercased(),
             summary: summary,
             fans: dz.fans,
             albumCount: dz.albumCount,
             imageURL: dz.imageURL,
+            artistNationality: inferred.nationality,
+            audience: inferred.audience,
             fetchedAt: Date()
         )
     }
@@ -785,6 +795,22 @@ struct AlbumLightboxView: View {
                         }
                     }
                     .padding(.top, 4)
+
+                    let lightboxNatAud = store.effectiveNationalityAndAudience(for: album)
+                    NationalityAudienceBadgeRow(
+                        scopeLabel: "Album",
+                        itemTitle: "\(album.title) — \(album.artist)",
+                        nationality: lightboxNatAud.nationality,
+                        audience: lightboxNatAud.audience,
+                        compact: true
+                    ) { newNat, newAud in
+                        store.setAlbumNationalityAndAudience(
+                            nationality: newNat,
+                            audience: newAud,
+                            forAlbumKey: album.id
+                        )
+                    }
+                    .padding(.top, 2)
                 }
 
                 Spacer(minLength: 10)

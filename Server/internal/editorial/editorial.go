@@ -141,6 +141,74 @@ func (f *Fetcher) runEnrichmentPass(ctx context.Context) {
 		existingArt[strings.ToLower(item.ArtistKey)] = item
 	}
 
+	// Fast local backfill: derive ArtistNationality & Audience from already-cached Wikipedia summaries & Deezer fans
+	// without making any network calls (preserving any user manual edits where NationalityUpdatedAt != nil).
+	backfilled := 0
+	var backfillArts []db.ArtistEditorial
+	for k, item := range existingArt {
+		if item.NationalityUpdatedAt != nil {
+			continue
+		}
+		if (item.ArtistNationality == nil || *item.ArtistNationality == "") && len(item.Audience) == 0 && item.Summary != nil && *item.Summary != "" {
+			nat, aud := InferNationalityAndAudience(*item.Summary, item.Fans)
+			if nat != "" || len(aud) > 0 {
+				if nat != "" {
+					n := nat
+					item.ArtistNationality = &n
+				}
+				item.Audience = aud
+				existingArt[k] = item
+				backfillArts = append(backfillArts, item)
+			}
+		}
+	}
+	if len(backfillArts) > 0 {
+		_ = f.store.MergeArtistEditorial(backfillArts)
+		backfilled += len(backfillArts)
+	}
+	var backfillAlbs []db.AlbumEditorial
+	for k, item := range existingAlb {
+		if item.NationalityUpdatedAt != nil {
+			continue
+		}
+		if (item.ArtistNationality == nil || *item.ArtistNationality == "") && len(item.Audience) == 0 {
+			summary := ""
+			if item.ArtistSummary != nil {
+				summary = *item.ArtistSummary
+			}
+			nat, aud := InferNationalityAndAudience(summary, item.ArtistFans)
+			if nat == "" {
+				if t, ok := albumsMap[k]; ok {
+					cleanArt := strings.ToLower(primaryArtistName(t.artist))
+					if artEd, ok := existingArt[cleanArt]; ok {
+						if artEd.ArtistNationality != nil {
+							nat = *artEd.ArtistNationality
+						}
+						if len(artEd.Audience) > 0 {
+							aud = artEd.Audience
+						}
+					}
+				}
+			}
+			if nat != "" || len(aud) > 0 {
+				if nat != "" {
+					n := nat
+					item.ArtistNationality = &n
+				}
+				item.Audience = aud
+				existingAlb[k] = item
+				backfillAlbs = append(backfillAlbs, item)
+			}
+		}
+	}
+	if len(backfillAlbs) > 0 {
+		_ = f.store.MergeAlbumEditorial(backfillAlbs)
+		backfilled += len(backfillAlbs)
+	}
+	if backfilled > 0 {
+		log.Printf("[editorial] backfilled nationality & audience for %d cached records", backfilled)
+	}
+
 	var todoAlbums []albTarget
 	for k, t := range albumsMap {
 		if ex, ok := existingAlb[k]; !ok || time.Since(ex.FetchedAt) >= RefreshTTL {
@@ -388,29 +456,53 @@ func (f *Fetcher) FetchAlbumAndArtist(ctx context.Context, albumKey, artist, alb
 	if genres == nil {
 		genres = []string{}
 	}
+
+	var natStr string
+	var audList []string
+	if !various && cleanArtist != "" {
+		summaryText := ""
+		if artSummary != nil {
+			summaryText = *artSummary
+		}
+		natStr = ExtractNationalityFromSummary(summaryText)
+		if natStr == "" {
+			natStr = f.fetchMusicBrainzArtistNationality(ctx, cleanArtist)
+		}
+		audList = InferAudience(natStr, dz.artistFans, summaryText)
+	}
+	var natPtr *string
+	if natStr != "" {
+		n := natStr
+		natPtr = &n
+	}
+
 	alb := db.AlbumEditorial{
-		AlbumKey:         strings.ToLower(albumKey),
-		ReleaseDate:      dz.releaseDate,
-		Label:            dz.label,
-		Genres:           genres,
-		AlbumFans:        dz.albumFans,
-		ArtistFans:       dz.artistFans,
-		ArtistAlbumCount: dz.artistAlbumCount,
-		AlbumSummary:     albSummary,
-		ArtistSummary:    artSummary,
-		ArtistImageURL:   dz.artistImageURL,
-		FetchedAt:        now,
+		AlbumKey:          strings.ToLower(albumKey),
+		ReleaseDate:       dz.releaseDate,
+		Label:             dz.label,
+		Genres:            genres,
+		AlbumFans:         dz.albumFans,
+		ArtistFans:        dz.artistFans,
+		ArtistAlbumCount:  dz.artistAlbumCount,
+		AlbumSummary:      albSummary,
+		ArtistSummary:     artSummary,
+		ArtistImageURL:    dz.artistImageURL,
+		ArtistNationality: natPtr,
+		Audience:          audList,
+		FetchedAt:         now,
 	}
 
 	var artPtr *db.ArtistEditorial
 	if !various && cleanArtist != "" {
 		artPtr = &db.ArtistEditorial{
-			ArtistKey:  strings.ToLower(cleanArtist),
-			Summary:    artSummary,
-			Fans:       dz.artistFans,
-			AlbumCount: dz.artistAlbumCount,
-			ImageURL:   dz.artistImageURL,
-			FetchedAt:  now,
+			ArtistKey:         strings.ToLower(cleanArtist),
+			Summary:           artSummary,
+			Fans:              dz.artistFans,
+			AlbumCount:        dz.artistAlbumCount,
+			ImageURL:          dz.artistImageURL,
+			ArtistNationality: natPtr,
+			Audience:          audList,
+			FetchedAt:         now,
 		}
 	}
 	return alb, artPtr
@@ -439,14 +531,70 @@ func (f *Fetcher) FetchArtistOnly(ctx context.Context, artistKey, artistName str
 	}()
 	wg.Wait()
 
-	return db.ArtistEditorial{
-		ArtistKey:  strings.ToLower(artistKey),
-		Summary:    summary,
-		Fans:       fans,
-		AlbumCount: albCount,
-		ImageURL:   imgURL,
-		FetchedAt:  time.Now().UTC(),
+	summaryText := ""
+	if summary != nil {
+		summaryText = *summary
 	}
+	natStr := ExtractNationalityFromSummary(summaryText)
+	if natStr == "" && cleanArtist != "" && !isVarious(cleanArtist) {
+		natStr = f.fetchMusicBrainzArtistNationality(ctx, cleanArtist)
+	}
+	audList := InferAudience(natStr, fans, summaryText)
+	var natPtr *string
+	if natStr != "" {
+		n := natStr
+		natPtr = &n
+	}
+
+	return db.ArtistEditorial{
+		ArtistKey:         strings.ToLower(artistKey),
+		Summary:           summary,
+		Fans:              fans,
+		AlbumCount:        albCount,
+		ImageURL:          imgURL,
+		ArtistNationality: natPtr,
+		Audience:          audList,
+		FetchedAt:         time.Now().UTC(),
+	}
+}
+
+func (f *Fetcher) fetchMusicBrainzArtistNationality(ctx context.Context, artist string) string {
+	clean := strings.TrimSpace(artist)
+	if clean == "" {
+		return ""
+	}
+	u := "https://musicbrainz.org/ws/2/artist/?fmt=json&limit=3&query=" + url.QueryEscape(`artist:"`+clean+`"`)
+	var resp struct {
+		Artists []struct {
+			Name    string `json:"name"`
+			Country string `json:"country"`
+			Area    *struct {
+				Name string `json:"name"`
+			} `json:"area"`
+		} `json:"artists"`
+	}
+	if !f.getJSON(ctx, u, "MyEchoServer/1.0 (https://github.com/baardove/my-echo)", &resp) || len(resp.Artists) == 0 {
+		return ""
+	}
+	normArt := normalize(clean)
+	pick := resp.Artists[0]
+	for _, a := range resp.Artists {
+		if normalize(a.Name) == normArt {
+			pick = a
+			break
+		}
+	}
+	if pick.Country != "" {
+		if nat := CountryCodeToNationality(pick.Country); nat != "" {
+			return nat
+		}
+	}
+	if pick.Area != nil && strings.TrimSpace(pick.Area.Name) != "" {
+		if nat := NormalizeNationality(pick.Area.Name); nat != "" {
+			return nat
+		}
+	}
+	return ""
 }
 
 // --- Deezer Public API ---
