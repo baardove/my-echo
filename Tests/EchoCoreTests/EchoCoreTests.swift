@@ -2358,6 +2358,234 @@ final class EchoCoreTests: XCTestCase {
         XCTAssertNil(result.remainingTombstones[localDeletedAckedID.uuidString])
     }
 
+    func testEchoServerBidirectionalTrackMetadataRatingsAndEditorialMerge() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_750_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_750_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_750_000_300)
+
+        // 1. Outgoing TrackStats must NOT stamp untouched tracks with Date() (which would clobber server ratings)
+        let untouchedPlayOnly = TrackStats(
+            trackID: "local-play-only",
+            userPlayCount: 4,
+            lastPlayedAt: t2,
+            userRating: nil,
+            onlinePopularity: 82,
+            onlinePlayCount: 450_000,
+            onlineSource: "deezer",
+            onlineFetchedAt: t1
+        )
+        let legacyRated = TrackStats(
+            trackID: "local-legacy-rated",
+            userPlayCount: 1,
+            userRating: 4 // ratingUpdatedAt == nil (pre-migration local rating)
+        )
+        let explicitRated = TrackStats(
+            trackID: "local-explicit-rated",
+            userPlayCount: 2,
+            lastPlayedAt: t1,
+            userRating: 5,
+            ratingUpdatedAt: t2,
+            updatedAt: t2
+        )
+        let explicitCleared = TrackStats(
+            trackID: "local-explicit-cleared",
+            userPlayCount: 1,
+            userRating: nil,
+            ratingUpdatedAt: t3,
+            updatedAt: t3
+        )
+        let localStale = TrackStats(
+            trackID: "local-stale",
+            userPlayCount: 2,
+            lastPlayedAt: t0,
+            userRating: 2,
+            onlinePopularity: 40,
+            onlineFetchedAt: t0,
+            ratingUpdatedAt: t0,
+            updatedAt: t0
+        )
+
+        let localMap: [String: TrackStats] = [
+            untouchedPlayOnly.trackID: untouchedPlayOnly,
+            legacyRated.trackID: legacyRated,
+            explicitRated.trackID: explicitRated,
+            explicitCleared.trackID: explicitCleared,
+            localStale.trackID: localStale
+        ]
+
+        let outgoing = EchoServerTrackMetadataMerger.outgoingTrackStats(
+            localStats: localMap,
+            localToWireTrackID: ["local-explicit-rated": "remote-key-explicit"]
+        )
+        let outByID = Dictionary(uniqueKeysWithValues: outgoing.map { ($0.trackID, $0) })
+        // Untouched track sends epoch 0 so server keeps any remote rating
+        XCTAssertEqual(Int64(outByID["local-play-only"]!.updatedAt.timeIntervalSince1970), 0)
+        XCTAssertNil(outByID["local-play-only"]!.ratingUpdatedAt)
+        // Pre-migration rating sends epoch 1 so it uploads to empty server but yields to real timestamps
+        XCTAssertEqual(Int64(outByID["local-legacy-rated"]!.updatedAt.timeIntervalSince1970), 1)
+        // Explicit rating remaps to canonical wire ID and preserves exact timestamp
+        XCTAssertEqual(outByID["remote-key-explicit"]?.userRating, 5)
+        XCTAssertEqual(Int64(outByID["remote-key-explicit"]!.updatedAt.timeIntervalSince1970), Int64(t2.timeIntervalSince1970))
+        // Explicit clear preserves t3 so server clears the rating
+        XCTAssertNil(outByID["local-explicit-cleared"]?.userRating)
+        XCTAssertEqual(Int64(outByID["local-explicit-cleared"]!.updatedAt.timeIntervalSince1970), Int64(t3.timeIntervalSince1970))
+
+        // 2. Bidirectional merge of remote TrackStats (including alias resolution, rating clear, play counts & popularity)
+        let remoteStats: [EchoServerSharedTrackStats] = [
+            // Server has a 5-star rating from Web UI for local-play-only, but NO onlinePopularity -> must adopt rating AND preserve local popularity!
+            EchoServerSharedTrackStats(trackID: "local-play-only", userPlayCount: 6, lastPlayedAt: t3, userRating: 5, updatedAt: t1),
+            // Server changed legacyRated to 3 stars on Web UI at t1 -> beats baseline epoch 1!
+            EchoServerSharedTrackStats(trackID: "local-legacy-rated", userPlayCount: 0, userRating: 3, updatedAt: t1),
+            // Server has older rating (t1) for local-explicit-rated (t2) via remoteTrackKey alias -> must KEEP local 5 stars, still merge higher play count!
+            EchoServerSharedTrackStats(trackID: "remote-key-explicit", userPlayCount: 9, lastPlayedAt: t3, userRating: 1, updatedAt: t1),
+            // Server has older rating (t1) for local-explicit-cleared (cleared at t3) -> must STAY cleared!
+            EchoServerSharedTrackStats(trackID: "local-explicit-cleared", userPlayCount: 1, userRating: 4, updatedAt: t1),
+            // Server explicitly cleared local-stale at t2 AND has fresher onlinePopularity at t2 -> must clear rating & update popularity!
+            EchoServerSharedTrackStats(
+                trackID: "local-stale",
+                userPlayCount: 5,
+                lastPlayedAt: t2,
+                userRating: nil,
+                ratingUpdatedAt: t2,
+                onlinePopularity: 91,
+                onlinePlayCount: 999_000,
+                onlineListeners: 120_000,
+                onlineSource: "lastfm",
+                onlineFetchedAt: t2,
+                updatedAt: t2
+            ),
+            // Server has brand new track rated on another Mac / Web UI via trackKey alias
+            EchoServerSharedTrackStats(
+                trackID: "server-track-key-new",
+                userPlayCount: 3,
+                lastPlayedAt: t2,
+                userRating: 4,
+                onlinePopularity: 77,
+                onlineSource: "deezer",
+                onlineFetchedAt: t2,
+                updatedAt: t2
+            )
+        ]
+
+        let statsResult = EchoServerTrackMetadataMerger.mergeTrackStats(
+            localStats: localMap,
+            remoteStats: remoteStats,
+            aliasToLocalTrackID: [
+                "remote-key-explicit": "local-explicit-rated",
+                "server-track-key-new": "local-new-from-alias"
+            ]
+        )
+
+        XCTAssertTrue(statsResult.didChange)
+        // local-play-only adopted 5★ + playCount 6 + lastPlayedAt t3, AND preserved local onlinePopularity 82!
+        let mergedPlayOnly = try XCTUnwrap(statsResult.trackStats["local-play-only"])
+        XCTAssertEqual(mergedPlayOnly.userRating, 5)
+        XCTAssertEqual(mergedPlayOnly.userPlayCount, 6)
+        XCTAssertEqual(mergedPlayOnly.lastPlayedAt, t3)
+        XCTAssertEqual(mergedPlayOnly.onlinePopularity, 82)
+        XCTAssertEqual(mergedPlayOnly.onlinePlayCount, 450_000)
+
+        // legacyRated updated to server's newer 3★
+        XCTAssertEqual(statsResult.trackStats["local-legacy-rated"]?.userRating, 3)
+
+        // explicitRated kept local 5★ (t2 > t1) while merging remote playCount 9 via alias!
+        let mergedExplicit = try XCTUnwrap(statsResult.trackStats["local-explicit-rated"])
+        XCTAssertEqual(mergedExplicit.userRating, 5)
+        XCTAssertEqual(mergedExplicit.userPlayCount, 9)
+
+        // explicitCleared stayed cleared (t3 > t1)
+        XCTAssertNil(statsResult.trackStats["local-explicit-cleared"]?.userRating)
+
+        // localStale cleared rating + updated playCount + updated onlinePopularity/listeners/source
+        let mergedStale = try XCTUnwrap(statsResult.trackStats["local-stale"])
+        XCTAssertNil(mergedStale.userRating)
+        XCTAssertEqual(mergedStale.userPlayCount, 5)
+        XCTAssertEqual(mergedStale.onlinePopularity, 91)
+        XCTAssertEqual(mergedStale.onlineListeners, 120_000)
+        XCTAssertEqual(mergedStale.onlineSource, "lastfm")
+
+        // Brand new remote track resolved through alias onto local track ID
+        let mergedAliased = try XCTUnwrap(statsResult.trackStats["local-new-from-alias"])
+        XCTAssertEqual(mergedAliased.userRating, 4)
+        XCTAssertEqual(mergedAliased.userPlayCount, 3)
+        XCTAssertEqual(mergedAliased.onlinePopularity, 77)
+
+        // 3. Album rating bidirectional merge + tombstones (no clamping to 1, no resurrection!)
+        let localAlbumRatings: [String: AlbumUserRating] = [
+            "dark side": AlbumUserRating(albumKey: "dark side", rating: 4, updatedAt: t0),
+            "wish you were here": AlbumUserRating(albumKey: "wish you were here", rating: 5, updatedAt: t2),
+            "to be deleted": AlbumUserRating(albumKey: "to be deleted", rating: 3, updatedAt: t0)
+        ]
+        let localAlbumTombstones: [String: Date] = [
+            "cleared offline": t2,
+            "cleared acked": t1
+        ]
+        let outAlbums = EchoServerTrackMetadataMerger.outgoingAlbumRatings(
+            localRatings: localAlbumRatings,
+            localTombstones: localAlbumTombstones
+        )
+        let clearedPayload = try XCTUnwrap(outAlbums.first(where: { $0.albumKey == "cleared offline" }))
+        XCTAssertEqual(clearedPayload.rating, 0)
+        XCTAssertEqual(clearedPayload.deleted, true)
+
+        let remoteAlbums: [EchoServerSharedAlbumRating] = [
+            EchoServerSharedAlbumRating(albumKey: "Dark Side", rating: 5, updatedAt: t2),
+            EchoServerSharedAlbumRating(albumKey: "wish you were here", rating: 2, updatedAt: t1),
+            EchoServerSharedAlbumRating(albumKey: "to be deleted", rating: 0, updatedAt: t1, deleted: true),
+            EchoServerSharedAlbumRating(albumKey: "cleared offline", rating: 4, updatedAt: t1), // stale -> must NOT resurrect
+            EchoServerSharedAlbumRating(albumKey: "cleared acked", rating: 0, updatedAt: t1, deleted: true), // acked -> prune tombstone
+            EchoServerSharedAlbumRating(albumKey: "animals", rating: 5, updatedAt: t1)
+        ]
+        let albResult = EchoServerTrackMetadataMerger.mergeAlbumRatings(
+            localRatings: localAlbumRatings,
+            remoteRatings: remoteAlbums,
+            localTombstones: localAlbumTombstones,
+            now: t2
+        )
+        XCTAssertEqual(albResult.albumRatings["dark side"]?.rating, 5)
+        XCTAssertEqual(albResult.albumRatings["wish you were here"]?.rating, 5)
+        XCTAssertNil(albResult.albumRatings["to be deleted"])
+        XCTAssertEqual(albResult.deletedAlbumKeys, ["to be deleted"])
+        XCTAssertNil(albResult.albumRatings["cleared offline"])
+        XCTAssertNotNil(albResult.remainingTombstones["cleared offline"])
+        XCTAssertNil(albResult.remainingTombstones["cleared acked"])
+        XCTAssertEqual(albResult.albumRatings["animals"]?.rating, 5)
+
+        // 4. Editorial merge updates when remote fetchedAt is strictly newer & normalizes keys
+        let oldEd = AlbumEditorialInfo(albumKey: "dark side", label: "Harvest", albumSummary: "Old", fetchedAt: t0)
+        let freshEd = AlbumEditorialInfo(albumKey: "Dark Side", label: "Harvest", genres: ["Progressive Rock"], albumSummary: "Enriched", fetchedAt: t2)
+        let edMerged = EchoServerTrackMetadataMerger.mergeAlbumEditorial(local: ["dark side": oldEd], remote: [freshEd])
+        XCTAssertEqual(edMerged.saved.count, 1)
+        XCTAssertEqual(edMerged.merged["dark side"]?.albumSummary, "Enriched")
+        XCTAssertEqual(edMerged.merged["dark side"]?.genres, ["Progressive Rock"])
+
+        // 5. Shard metadata diff catches server-enriched year/genre/artworkHash even when size/mtime/title are unchanged
+        let srcID = UUID()
+        let baseTrack = Track(
+            id: "t-meta", sourceID: srcID, filePath: "/m/song.flac", fileName: "song.flac",
+            fileSize: 5000, modifiedAt: t0, format: .flac,
+            title: "Time", artist: "Pink Floyd", albumArtist: "Pink Floyd", album: "Dark Side"
+        )
+        var enrichedTrack = baseTrack
+        enrichedTrack.year = 1973
+        enrichedTrack.genre = "Progressive Rock"
+        enrichedTrack.artworkHash = "new-art-hash"
+        XCTAssertFalse(EchoServerIndexClient.trackMetadataDiffers(baseTrack, baseTrack))
+        XCTAssertTrue(EchoServerIndexClient.trackMetadataDiffers(baseTrack, enrichedTrack))
+
+        // 6. Backwards-compatible decoding of pre-migration Track & TrackStats JSON without new fields
+        let legacyStatsJSON = """
+        {"trackID":"t-legacy","userPlayCount":3,"userRating":4}
+        """
+        let decodedLegacyStats = try JSONDecoder().decode(TrackStats.self, from: Data(legacyStatsJSON.utf8))
+        XCTAssertEqual(decodedLegacyStats.trackID, "t-legacy")
+        XCTAssertEqual(decodedLegacyStats.userPlayCount, 3)
+        XCTAssertEqual(decodedLegacyStats.userRating, 4)
+        XCTAssertNil(decodedLegacyStats.ratingUpdatedAt)
+        XCTAssertNil(decodedLegacyStats.updatedAt)
+    }
+
     private func appendSynchsafe(_ d: inout Data, _ v: Int) {
         d.append(contentsOf: [
             UInt8((v >> 21) & 0x7F),

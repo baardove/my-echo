@@ -123,6 +123,14 @@ public struct EchoServerTrackRecord: Codable, Sendable {
     public var lyricsRelativePath: String?
     public var shardId: Int
 
+    /// Computes the exact Echo Server `trackKey` (`sha256(libraryID + ":" + NFC(relativePath))[:16]`).
+    public static func canonicalTrackKey(libraryID: String, relativePath: String) -> String {
+        let cleanRel = relativePath.hasPrefix("/") ? String(relativePath.dropFirst()) : relativePath
+        let nfcRel = cleanRel.precomposedStringWithCanonicalMapping
+        let digest = SHA256.hash(data: Data("\(libraryID):\(nfcRel)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Reconstructs a macOS `Track` with deterministic legacy `Track.id = stableTrackID(forPath: localPath)`
     /// so all existing playlists, 1–5 star ratings, and FiiO/SD card sync manifests stay 100% intact.
     public func toLocalTrack(sourceID: UUID, localMountRoot: String) -> Track {
@@ -135,6 +143,7 @@ public struct EchoServerTrackRecord: Codable, Sendable {
         }
         let localID = AudioMetadataReader.stableTrackID(forPath: fullPath)
         let audioFmt = AudioFormat(rawValue: format.lowercased()) ?? AudioFormat(fileExtension: fileExtension)
+        let effectiveRemoteID = (legacyId?.isEmpty == false) ? legacyId! : trackKey
         return Track(
             id: localID,
             sourceID: sourceID,
@@ -159,7 +168,9 @@ public struct EchoServerTrackRecord: Codable, Sendable {
             artworkHash: artworkHash,
             hasEmbeddedArtwork: hasEmbeddedArtwork,
             lyricsPath: fullLyricsPath,
-            isAvailable: true
+            isAvailable: true,
+            remoteTrackKey: trackKey,
+            remoteEffectiveID: effectiveRemoteID
         )
     }
 }
@@ -442,6 +453,7 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
     public var userPlayCount: Int
     public var lastPlayedAt: Date?
     public var userRating: Int?
+    public var ratingUpdatedAt: Date?
     public var onlinePopularity: Int?
     public var onlinePlayCount: Int?
     public var onlineListeners: Int?
@@ -449,36 +461,80 @@ public struct EchoServerSharedTrackStats: Codable, Sendable {
     public var onlineFetchedAt: Date?
     public var updatedAt: Date
 
-    public init(from s: TrackStats, updatedAt: Date = Date()) {
-        self.trackID = s.trackID
-        self.userPlayCount = s.userPlayCount
+    public init(
+        trackID: String,
+        userPlayCount: Int = 0,
+        lastPlayedAt: Date? = nil,
+        userRating: Int? = nil,
+        ratingUpdatedAt: Date? = nil,
+        onlinePopularity: Int? = nil,
+        onlinePlayCount: Int? = nil,
+        onlineListeners: Int? = nil,
+        onlineSource: String? = nil,
+        onlineFetchedAt: Date? = nil,
+        updatedAt: Date = Date(timeIntervalSince1970: 0)
+    ) {
+        self.trackID = trackID
+        self.userPlayCount = max(0, userPlayCount)
+        self.lastPlayedAt = lastPlayedAt
+        self.userRating = userRating.flatMap { $0 >= 1 ? min(5, $0) : nil }
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.onlinePopularity = onlinePopularity
+        self.onlinePlayCount = onlinePlayCount
+        self.onlineListeners = onlineListeners
+        self.onlineSource = onlineSource
+        self.onlineFetchedAt = onlineFetchedAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from s: TrackStats, trackIDOverride: String? = nil, updatedAt: Date? = nil) {
+        self.trackID = trackIDOverride ?? s.trackID
+        self.userPlayCount = max(0, s.userPlayCount)
         self.lastPlayedAt = s.lastPlayedAt
-        self.userRating = s.userRating
+        self.userRating = s.userRating.flatMap { $0 >= 1 ? min(5, $0) : nil }
+        let effectiveRatingTime: Date? = s.ratingUpdatedAt ?? (self.userRating != nil ? Date(timeIntervalSince1970: 1) : nil)
+        self.ratingUpdatedAt = effectiveRatingTime
         self.onlinePopularity = s.onlinePopularity
         self.onlinePlayCount = s.onlinePlayCount
         self.onlineListeners = s.onlineListeners
         self.onlineSource = s.onlineSource
         self.onlineFetchedAt = s.onlineFetchedAt
-        self.updatedAt = updatedAt
+        // Wire `updatedAt` carries the rating timestamp (or Unix epoch 0 when rating was never touched)
+        // so both legacy and updated Echo Server instances never let play counts / popularity fetches clobber ratings.
+        self.updatedAt = updatedAt ?? effectiveRatingTime ?? Date(timeIntervalSince1970: 0)
+    }
+
+    /// Whole-second effective timestamp for rating last-write-wins resolution (`nil` if rating was never set or cleared).
+    public var effectiveRatingTimestamp: Date? {
+        if let r = ratingUpdatedAt, Int64(r.timeIntervalSince1970) > 0 {
+            return r
+        }
+        if Int64(updatedAt.timeIntervalSince1970) > 0 {
+            return updatedAt
+        }
+        return nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case trackID, userPlayCount, lastPlayedAt, userRating, onlinePopularity
+        case trackID, userPlayCount, lastPlayedAt, userRating, ratingUpdatedAt, onlinePopularity
         case onlinePlayCount, onlineListeners, onlineSource, onlineFetchedAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         trackID = try c.decode(String.self, forKey: .trackID)
-        userPlayCount = try c.decodeIfPresent(Int.self, forKey: .userPlayCount) ?? 0
+        userPlayCount = max(0, try c.decodeIfPresent(Int.self, forKey: .userPlayCount) ?? 0)
         lastPlayedAt = try c.decodeIfPresent(Date.self, forKey: .lastPlayedAt)
-        userRating = try c.decodeIfPresent(Int.self, forKey: .userRating)
+        let rawRating = try c.decodeIfPresent(Int.self, forKey: .userRating)
+        userRating = rawRating.flatMap { $0 >= 1 ? min(5, $0) : nil }
+        ratingUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .ratingUpdatedAt)
         onlinePopularity = try c.decodeIfPresent(Int.self, forKey: .onlinePopularity)
         onlinePlayCount = try c.decodeIfPresent(Int.self, forKey: .onlinePlayCount)
         onlineListeners = try c.decodeIfPresent(Int.self, forKey: .onlineListeners)
-        onlineSource = try c.decodeIfPresent(String.self, forKey: .onlineSource)
+        let rawSource = try c.decodeIfPresent(String.self, forKey: .onlineSource)
+        onlineSource = (rawSource?.isEmpty == false) ? rawSource : nil
         onlineFetchedAt = try c.decodeIfPresent(Date.self, forKey: .onlineFetchedAt)
-        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date(timeIntervalSince1970: 0)
     }
 }
 
@@ -488,9 +544,17 @@ public struct EchoServerSharedAlbumRating: Codable, Sendable {
     public var updatedAt: Date
     public var deleted: Bool?
 
+    public init(albumKey: String, rating: Int, updatedAt: Date = Date(), deleted: Bool? = nil) {
+        self.albumKey = albumKey.lowercased()
+        let isDeleted = (deleted == true) || rating <= 0
+        self.rating = isDeleted ? 0 : min(5, max(1, rating))
+        self.updatedAt = updatedAt
+        self.deleted = isDeleted ? true : nil
+    }
+
     public init(from r: AlbumUserRating, deleted: Bool = false) {
-        self.albumKey = r.albumKey
-        self.rating = r.rating
+        self.albumKey = r.albumKey.lowercased()
+        self.rating = deleted ? 0 : min(5, max(1, r.rating))
         self.updatedAt = r.updatedAt
         self.deleted = deleted ? true : nil
     }
@@ -501,10 +565,369 @@ public struct EchoServerSharedAlbumRating: Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        albumKey = try c.decode(String.self, forKey: .albumKey)
+        albumKey = (try c.decode(String.self, forKey: .albumKey)).lowercased()
         rating = try c.decodeIfPresent(Int.self, forKey: .rating) ?? 0
-        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date(timeIntervalSince1970: 0)
         deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted)
+    }
+}
+
+public struct EchoServerTrackStatsMergeResult: Sendable {
+    public var trackStats: [String: TrackStats]
+    public var savedStats: [TrackStats]
+
+    public var didChange: Bool { !savedStats.isEmpty }
+}
+
+public struct EchoServerAlbumRatingMergeResult: Sendable {
+    public var albumRatings: [String: AlbumUserRating]
+    public var savedRatings: [AlbumUserRating]
+    public var deletedAlbumKeys: [String]
+    public var remainingTombstones: [String: Date]
+    public var tombstonesChanged: Bool
+
+    public var didChange: Bool { !savedRatings.isEmpty || !deletedAlbumKeys.isEmpty }
+}
+
+/// Deterministic bidirectional merger for per-track metadata (`TrackStats`: ratings, play counts,
+/// last played, online popularity), album ratings (with deletion tombstones), and editorial metadata.
+public enum EchoServerTrackMetadataMerger {
+    private static let tombstoneRetentionSeconds: TimeInterval = 90 * 24 * 60 * 60
+
+    public static func outgoingTrackStats(
+        localStats: [String: TrackStats],
+        localToWireTrackID: [String: String] = [:]
+    ) -> [EchoServerSharedTrackStats] {
+        var byWireID: [String: EchoServerSharedTrackStats] = [:]
+        byWireID.reserveCapacity(localStats.count)
+        for (localID, stats) in localStats {
+            let wireID = localToWireTrackID[localID] ?? localID
+            let candidate = EchoServerSharedTrackStats(from: stats, trackIDOverride: wireID)
+            if let existing = byWireID[wireID] {
+                byWireID[wireID] = combineWireTrackStats(existing, candidate)
+            } else {
+                byWireID[wireID] = candidate
+            }
+        }
+        return Array(byWireID.values)
+    }
+
+    public static func mergeTrackStats(
+        localStats: [String: TrackStats],
+        remoteStats: [EchoServerSharedTrackStats],
+        aliasToLocalTrackID: [String: String] = [:]
+    ) -> EchoServerTrackStatsMergeResult {
+        var merged = localStats
+        var changedIDs = Set<String>()
+
+        for remote in remoteStats {
+            let resolvedID = aliasToLocalTrackID[remote.trackID] ?? remote.trackID
+            guard !resolvedID.isEmpty else { continue }
+
+            var local = merged[resolvedID] ?? TrackStats(trackID: resolvedID)
+            let hadLocal = merged[resolvedID] != nil
+            var changed = false
+
+            // 1. Play count (monotonic max)
+            if remote.userPlayCount > local.userPlayCount {
+                local.userPlayCount = remote.userPlayCount
+                changed = true
+            }
+
+            // 2. Last played timestamp (monotonic max, whole-second comparison)
+            if let rLast = remote.lastPlayedAt {
+                let rSec = Int64(rLast.timeIntervalSince1970)
+                let lSec = local.lastPlayedAt.map { Int64($0.timeIntervalSince1970) } ?? Int64.min
+                if rSec > lSec {
+                    local.lastPlayedAt = rLast
+                    changed = true
+                }
+            }
+
+            // 3. Personal 1–5 star rating (independent whole-second LWW; supports explicit clear to nil)
+            let remoteRatingDate = remote.effectiveRatingTimestamp
+            let remoteRatingSec: Int64 = remoteRatingDate.map { Int64($0.timeIntervalSince1970) } ?? 0
+            let localRatingSec: Int64 = {
+                if let lDate = local.ratingUpdatedAt {
+                    return Int64(lDate.timeIntervalSince1970)
+                }
+                // Pre-migration local rating without timestamp gets baseline 1 so it yields to real server timestamps
+                return local.userRating != nil ? 1 : 0
+            }()
+
+            if remoteRatingSec > localRatingSec {
+                if local.userRating != remote.userRating || local.ratingUpdatedAt != remoteRatingDate {
+                    local.userRating = remote.userRating
+                    local.ratingUpdatedAt = remoteRatingDate
+                    changed = true
+                }
+            } else if remoteRatingSec == localRatingSec, remoteRatingSec > 0 {
+                // Same-second tie-break: prefer non-nil rating if local is nil
+                if local.userRating == nil, let rVal = remote.userRating {
+                    local.userRating = rVal
+                    local.ratingUpdatedAt = remoteRatingDate
+                    changed = true
+                }
+            }
+
+            // 4. Online popularity metadata (newest onlineFetchedAt wins; non-nil fills nil)
+            if let rPop = remote.onlinePopularity {
+                let rFetchSec = remote.onlineFetchedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                let lFetchSec = local.onlineFetchedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+                if local.onlinePopularity == nil || rFetchSec > lFetchSec {
+                    if local.onlinePopularity != rPop {
+                        local.onlinePopularity = rPop
+                        changed = true
+                    }
+                    if let v = remote.onlinePlayCount, local.onlinePlayCount != v {
+                        local.onlinePlayCount = v
+                        changed = true
+                    }
+                    if let v = remote.onlineListeners, local.onlineListeners != v {
+                        local.onlineListeners = v
+                        changed = true
+                    }
+                    if let v = remote.onlineSource, local.onlineSource != v {
+                        local.onlineSource = v
+                        changed = true
+                    }
+                    if let v = remote.onlineFetchedAt, local.onlineFetchedAt != v {
+                        local.onlineFetchedAt = v
+                        changed = true
+                    }
+                } else if rFetchSec == lFetchSec {
+                    if local.onlinePlayCount == nil, let v = remote.onlinePlayCount {
+                        local.onlinePlayCount = v
+                        changed = true
+                    }
+                    if local.onlineListeners == nil, let v = remote.onlineListeners {
+                        local.onlineListeners = v
+                        changed = true
+                    }
+                    if local.onlineSource == nil, let v = remote.onlineSource {
+                        local.onlineSource = v
+                        changed = true
+                    }
+                    if local.onlineFetchedAt == nil, let v = remote.onlineFetchedAt {
+                        local.onlineFetchedAt = v
+                        changed = true
+                    }
+                }
+            }
+
+            if changed || (!hadLocal && (local.userPlayCount > 0 || local.userRating != nil || local.onlinePopularity != nil || local.ratingUpdatedAt != nil)) {
+                let bestUpdated = [local.updatedAt, local.ratingUpdatedAt, local.lastPlayedAt, local.onlineFetchedAt]
+                    .compactMap { $0 }
+                    .max()
+                if let bestUpdated {
+                    local.updatedAt = bestUpdated
+                }
+                merged[resolvedID] = local
+                changedIDs.insert(resolvedID)
+            }
+        }
+
+        let saved = changedIDs.compactMap { merged[$0] }
+        return EchoServerTrackStatsMergeResult(trackStats: merged, savedStats: saved)
+    }
+
+    public static func outgoingAlbumRatings(
+        localRatings: [String: AlbumUserRating],
+        localTombstones: [String: Date]
+    ) -> [EchoServerSharedAlbumRating] {
+        var out: [EchoServerSharedAlbumRating] = []
+        var liveKeys = Set<String>()
+        for (_, r) in localRatings {
+            let key = r.albumKey.lowercased()
+            liveKeys.insert(key)
+            out.append(EchoServerSharedAlbumRating(from: r, deleted: false))
+        }
+        for (rawKey, deletedAt) in localTombstones {
+            let key = rawKey.lowercased()
+            if liveKeys.contains(key) { continue }
+            out.append(EchoServerSharedAlbumRating(albumKey: key, rating: 0, updatedAt: deletedAt, deleted: true))
+        }
+        return out
+    }
+
+    public static func mergeAlbumRatings(
+        localRatings: [String: AlbumUserRating],
+        remoteRatings: [EchoServerSharedAlbumRating],
+        localTombstones: [String: Date],
+        now: Date = Date()
+    ) -> EchoServerAlbumRatingMergeResult {
+        // Normalize local dictionary keys to lowercase
+        var merged: [String: AlbumUserRating] = [:]
+        merged.reserveCapacity(localRatings.count)
+        for (_, entry) in localRatings {
+            let key = entry.albumKey.lowercased()
+            var normalized = entry
+            normalized.albumKey = key
+            if let existing = merged[key] {
+                if Int64(normalized.updatedAt.timeIntervalSince1970) > Int64(existing.updatedAt.timeIntervalSince1970) {
+                    merged[key] = normalized
+                }
+            } else {
+                merged[key] = normalized
+            }
+        }
+
+        var tombstones: [String: Date] = [:]
+        for (k, v) in localTombstones {
+            let key = k.lowercased()
+            if let existing = tombstones[key] {
+                tombstones[key] = max(existing, v)
+            } else {
+                tombstones[key] = v
+            }
+        }
+        let initialTombstones = tombstones
+
+        var savedKeys = Set<String>()
+        var deletedKeys = Set<String>()
+
+        for remote in remoteRatings {
+            let key = remote.albumKey.lowercased()
+            guard !key.isEmpty else { continue }
+            let remoteSec = Int64(remote.updatedAt.timeIntervalSince1970)
+            let isDeleted = (remote.deleted == true) || remote.rating <= 0
+
+            if isDeleted {
+                if let existing = merged[key] {
+                    let localSec = Int64(existing.updatedAt.timeIntervalSince1970)
+                    if remoteSec >= localSec {
+                        merged.removeValue(forKey: key)
+                        savedKeys.remove(key)
+                        deletedKeys.insert(key)
+                        if let existingTomb = tombstones[key],
+                           Int64(remote.updatedAt.timeIntervalSince1970) >= Int64(existingTomb.timeIntervalSince1970) {
+                            tombstones.removeValue(forKey: key)
+                        }
+                    }
+                } else if let existingTomb = tombstones[key],
+                          remoteSec >= Int64(existingTomb.timeIntervalSince1970) {
+                    // Server acknowledged local deletion tombstone
+                    tombstones.removeValue(forKey: key)
+                }
+                continue
+            }
+
+            // Respect local deletion tombstone unless remote is strictly newer
+            if let tombDate = tombstones[key] {
+                let tombSec = Int64(tombDate.timeIntervalSince1970)
+                if tombSec >= remoteSec {
+                    continue
+                }
+                tombstones.removeValue(forKey: key)
+            }
+
+            let clamped = min(5, max(1, remote.rating))
+            if let existing = merged[key] {
+                let localSec = Int64(existing.updatedAt.timeIntervalSince1970)
+                if remoteSec > localSec {
+                    let entry = AlbumUserRating(albumKey: key, rating: clamped, updatedAt: remote.updatedAt)
+                    merged[key] = entry
+                    savedKeys.insert(key)
+                    deletedKeys.remove(key)
+                }
+            } else {
+                let entry = AlbumUserRating(albumKey: key, rating: clamped, updatedAt: remote.updatedAt)
+                merged[key] = entry
+                savedKeys.insert(key)
+                deletedKeys.remove(key)
+            }
+        }
+
+        // Prune expired tombstones older than 90 days
+        let cutoff = now.addingTimeInterval(-tombstoneRetentionSeconds)
+        tombstones = tombstones.filter { $0.value >= cutoff }
+
+        let tombstonesChanged = tombstones.count != initialTombstones.count
+            || tombstones.contains { k, v in initialTombstones[k] != v }
+
+        return EchoServerAlbumRatingMergeResult(
+            albumRatings: merged,
+            savedRatings: savedKeys.compactMap { merged[$0] },
+            deletedAlbumKeys: Array(deletedKeys),
+            remainingTombstones: tombstones,
+            tombstonesChanged: tombstonesChanged
+        )
+    }
+
+    public static func mergeAlbumEditorial(
+        local: [String: AlbumEditorialInfo],
+        remote: [AlbumEditorialInfo]
+    ) -> (merged: [String: AlbumEditorialInfo], saved: [AlbumEditorialInfo]) {
+        var out = local
+        var savedKeys = Set<String>()
+        for raw in remote where raw.hasDisplayableContent {
+            let key = raw.albumKey.lowercased()
+            guard !key.isEmpty else { continue }
+            var item = raw
+            item.albumKey = key
+            if let existing = out[key], existing.hasDisplayableContent {
+                if Int64(item.fetchedAt.timeIntervalSince1970) <= Int64(existing.fetchedAt.timeIntervalSince1970) {
+                    continue
+                }
+            }
+            out[key] = item
+            savedKeys.insert(key)
+        }
+        return (out, savedKeys.compactMap { out[$0] })
+    }
+
+    public static func mergeArtistEditorial(
+        local: [String: ArtistEditorialInfo],
+        remote: [ArtistEditorialInfo]
+    ) -> (merged: [String: ArtistEditorialInfo], saved: [ArtistEditorialInfo]) {
+        var out = local
+        var savedKeys = Set<String>()
+        for raw in remote where raw.hasDisplayableContent {
+            let key = raw.artistKey.lowercased()
+            guard !key.isEmpty else { continue }
+            var item = raw
+            item.artistKey = key
+            if let existing = out[key], existing.hasDisplayableContent {
+                if Int64(item.fetchedAt.timeIntervalSince1970) <= Int64(existing.fetchedAt.timeIntervalSince1970) {
+                    continue
+                }
+            }
+            out[key] = item
+            savedKeys.insert(key)
+        }
+        return (out, savedKeys.compactMap { out[$0] })
+    }
+
+    private static func combineWireTrackStats(
+        _ a: EchoServerSharedTrackStats,
+        _ b: EchoServerSharedTrackStats
+    ) -> EchoServerSharedTrackStats {
+        var out = a
+        if b.userPlayCount > out.userPlayCount {
+            out.userPlayCount = b.userPlayCount
+        }
+        if let bLast = b.lastPlayedAt, (out.lastPlayedAt == nil || bLast > out.lastPlayedAt!) {
+            out.lastPlayedAt = bLast
+        }
+        let aSec = out.effectiveRatingTimestamp.map { Int64($0.timeIntervalSince1970) } ?? 0
+        let bSec = b.effectiveRatingTimestamp.map { Int64($0.timeIntervalSince1970) } ?? 0
+        if bSec > aSec {
+            out.userRating = b.userRating
+            out.ratingUpdatedAt = b.ratingUpdatedAt
+            out.updatedAt = b.updatedAt
+        }
+        if let bPop = b.onlinePopularity {
+            let aFetch = out.onlineFetchedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+            let bFetch = b.onlineFetchedAt.map { Int64($0.timeIntervalSince1970) } ?? 0
+            if out.onlinePopularity == nil || bFetch > aFetch {
+                out.onlinePopularity = bPop
+                out.onlinePlayCount = b.onlinePlayCount ?? out.onlinePlayCount
+                out.onlineListeners = b.onlineListeners ?? out.onlineListeners
+                out.onlineSource = b.onlineSource ?? out.onlineSource
+                out.onlineFetchedAt = b.onlineFetchedAt ?? out.onlineFetchedAt
+            }
+        }
+        return out
     }
 }
 
@@ -812,7 +1235,7 @@ public actor EchoServerIndexClient {
         var updated = 0
         for (p, t) in newByPath {
             if let old = oldByPath[p] {
-                if old.fileSize != t.fileSize || abs(old.modifiedAt.timeIntervalSince(t.modifiedAt)) >= 1.5 || old.title != t.title {
+                if Self.trackMetadataDiffers(old, t) {
                     updated += 1
                 }
             } else {
@@ -1045,7 +1468,7 @@ public actor EchoServerIndexClient {
         var updated = 0
         for (p, t) in newByPath {
             if let old = oldByPath[p] {
-                if old.fileSize != t.fileSize || abs(old.modifiedAt.timeIntervalSince(t.modifiedAt)) >= 1.5 || old.title != t.title {
+                if Self.trackMetadataDiffers(old, t) {
                     updated += 1
                 }
             } else {
@@ -1195,6 +1618,29 @@ public actor EchoServerIndexClient {
     }
 
     // MARK: - Deterministic Shard Hash + Pure-Swift Gzip Decompression & TAR Reader
+
+    /// Returns true if any persisted audio tag, artwork, lyrics, or remote identity field changed between syncs.
+    public static func trackMetadataDiffers(_ old: Track, _ new: Track) -> Bool {
+        old.fileSize != new.fileSize
+            || abs(old.modifiedAt.timeIntervalSince(new.modifiedAt)) >= 1.5
+            || old.title != new.title
+            || old.artist != new.artist
+            || old.albumArtist != new.albumArtist
+            || old.album != new.album
+            || old.trackNumber != new.trackNumber
+            || old.discNumber != new.discNumber
+            || old.year != new.year
+            || old.genre != new.genre
+            || abs(old.duration - new.duration) >= 0.5
+            || old.sampleRate != new.sampleRate
+            || old.bitDepth != new.bitDepth
+            || old.bitrate != new.bitrate
+            || old.artworkHash != new.artworkHash
+            || old.hasEmbeddedArtwork != new.hasEmbeddedArtwork
+            || old.lyricsPath != new.lyricsPath
+            || old.remoteTrackKey != new.remoteTrackKey
+            || old.remoteEffectiveID != new.remoteEffectiveID
+    }
 
     public static func shardForRelativePath(_ relPath: String, shardCount: Int) -> Int {
         guard shardCount > 1 else { return 0 }

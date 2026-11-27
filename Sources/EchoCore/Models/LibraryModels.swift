@@ -218,6 +218,10 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
     public var hasEmbeddedArtwork: Bool
     public var lyricsPath: String?
     public var isAvailable: Bool
+    /// Canonical Echo Server track key (`sha256(libraryId + ":" + NFC(relativePath))[:16]`) when synced via Echo Server.
+    public var remoteTrackKey: String?
+    /// Canonical Echo Server effective track ID (`legacyId ?? trackKey`) used for cross-device ratings/stats parity.
+    public var remoteEffectiveID: String?
 
     public init(
         id: String,
@@ -243,7 +247,9 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         artworkHash: String? = nil,
         hasEmbeddedArtwork: Bool = false,
         lyricsPath: String? = nil,
-        isAvailable: Bool = true
+        isAvailable: Bool = true,
+        remoteTrackKey: String? = nil,
+        remoteEffectiveID: String? = nil
     ) {
         self.id = id
         self.sourceID = sourceID
@@ -269,6 +275,8 @@ public struct Track: Identifiable, Codable, Hashable, Sendable {
         self.hasEmbeddedArtwork = hasEmbeddedArtwork
         self.lyricsPath = lyricsPath
         self.isAvailable = isAvailable
+        self.remoteTrackKey = remoteTrackKey
+        self.remoteEffectiveID = remoteEffectiveID
     }
 
     /// Best estimate of when this track arrived in the library (download / file added / modified date)
@@ -971,6 +979,9 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
     public var lastPlayedAt: Date?
     /// Personal 1–5 star rating (nil = unrated)
     public var userRating: Int?
+    /// Timestamp of the last explicit local or synced change to `userRating` (including clearing to nil).
+    /// Tracked independently from play counts & popularity fetches so playing a track never overwrites a rating.
+    public var ratingUpdatedAt: Date?
     /// Normalized 0–100 online popularity score (e.g. from Deezer rank or Last.fm)
     public var onlinePopularity: Int?
     /// Raw global play/rank counter (e.g. Last.fm global plays or Deezer rank score)
@@ -980,6 +991,8 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
     /// Source identifier ("deezer", "lastfm", etc.)
     public var onlineSource: String?
     public var onlineFetchedAt: Date?
+    /// Last modification timestamp across any synced field in this record.
+    public var updatedAt: Date?
 
     public var id: String { trackID }
 
@@ -992,7 +1005,9 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
         onlinePlayCount: Int? = nil,
         onlineListeners: Int? = nil,
         onlineSource: String? = nil,
-        onlineFetchedAt: Date? = nil
+        onlineFetchedAt: Date? = nil,
+        ratingUpdatedAt: Date? = nil,
+        updatedAt: Date? = nil
     ) {
         self.trackID = trackID
         self.userPlayCount = userPlayCount
@@ -1003,6 +1018,8 @@ public struct TrackStats: Identifiable, Codable, Hashable, Sendable {
         self.onlineListeners = onlineListeners
         self.onlineSource = onlineSource
         self.onlineFetchedAt = onlineFetchedAt
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.updatedAt = updatedAt
     }
 
     public var hasOnlinePopularity: Bool {
