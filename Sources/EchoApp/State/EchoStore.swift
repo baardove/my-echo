@@ -4147,6 +4147,7 @@ final class EchoStore {
         let resolvedArtistFans = artistInfo?.fans ?? albumInfo?.artistFans
         let resolvedArtistAlbums = artistInfo?.albumCount ?? albumInfo?.artistAlbumCount
         let resolvedArtistImage = artistInfo?.imageURL ?? albumInfo?.artistImageURL
+        let resolvedNatAud = effectiveNationalityAndAudience(for: track)
 
         return PartyTrackInfoResponse(
             ok: true,
@@ -4169,6 +4170,8 @@ final class EchoStore {
             artistFans: resolvedArtistFans,
             artistAlbumCount: resolvedArtistAlbums,
             artistImageURL: resolvedArtistImage,
+            artistNationality: resolvedNatAud.nationality,
+            audience: resolvedNatAud.audience.isEmpty ? nil : resolvedNatAud.audience,
             localArtistAlbumCount: localArtistAlbumCount,
             localArtistTrackCount: localArtistTrackCount
         )

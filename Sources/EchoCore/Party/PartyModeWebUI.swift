@@ -3086,6 +3086,12 @@ public enum PartyModeWebUI {
             }
 
             els.lbArtistFacts.innerHTML = '';
+            if (info.artistNationality) {
+              addFactItem(els.lbArtistFacts, 'Nationality', info.artistNationality);
+            }
+            if (Array.isArray(info.audience) && info.audience.length) {
+              addFactItem(els.lbArtistFacts, 'Audience', info.audience.join(', '));
+            }
             if (info.localArtistAlbumCount > 0 || info.localArtistTrackCount > 0) {
               addFactItem(
                 els.lbArtistFacts,

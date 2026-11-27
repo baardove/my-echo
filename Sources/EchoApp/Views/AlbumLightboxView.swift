@@ -896,6 +896,17 @@ struct AlbumLightboxView: View {
                         } else if let albumFans = onlineInfo?.albumFans {
                             metadataTile(label: "DEEZER FANS", value: Formatters.compactCount(albumFans), icon: "heart.fill")
                         }
+                        let gridNatAud = store.effectiveNationalityAndAudience(for: album)
+                        metadataTile(
+                            label: "ARTIST NATIONALITY",
+                            value: gridNatAud.nationality ?? "Not set",
+                            icon: "flag.fill"
+                        )
+                        metadataTile(
+                            label: "LISTENER AUDIENCE",
+                            value: gridNatAud.audience.isEmpty ? "Not set" : gridNatAud.audience.joined(separator: ", "),
+                            icon: "globe"
+                        )
                     }
 
                     if !taggedGenres.isEmpty {

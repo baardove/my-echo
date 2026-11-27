@@ -19,6 +19,7 @@ import (
 	"github.com/baardove/my-echo/server/internal/artwork"
 	"github.com/baardove/my-echo/server/internal/config"
 	"github.com/baardove/my-echo/server/internal/db"
+	"github.com/baardove/my-echo/server/internal/editorial"
 	"github.com/google/uuid"
 )
 
@@ -143,6 +144,8 @@ type TrackInfoResponse struct {
 	ArtistFans            *int     `json:"artistFans,omitempty"`
 	ArtistAlbumCount      *int     `json:"artistAlbumCount,omitempty"`
 	ArtistImageURL        *string  `json:"artistImageURL,omitempty"`
+	ArtistNationality     *string  `json:"artistNationality,omitempty"`
+	Audience              []string `json:"audience,omitempty"`
 	LocalArtistAlbumCount int      `json:"localArtistAlbumCount"`
 	LocalArtistTrackCount int      `json:"localArtistTrackCount"`
 }
@@ -1333,10 +1336,13 @@ func (e *Engine) handleTrackInfo(w http.ResponseWriter, r *http.Request) {
 		LocalArtistTrackCount: artistTracks,
 	}
 
-	// Enrich with cached editorial if present
+	// Enrich with cached editorial & track stats if present
+	var matchedAlbEd *db.AlbumEditorial
 	if albEds, err := e.store.ListAlbumEditorial(); err == nil {
-		for _, ed := range albEds {
+		for i := range albEds {
+			ed := &albEds[i]
 			if strings.ToLower(ed.AlbumKey) == ent.albumLower {
+				matchedAlbEd = ed
 				resp.ReleaseDate = ed.ReleaseDate
 				resp.Label = ed.Label
 				if len(ed.Genres) > 0 {
@@ -1352,18 +1358,64 @@ func (e *Engine) handleTrackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if resp.ArtistSummary == nil {
-		if artEds, err := e.store.ListArtistEditorial(); err == nil {
-			for _, ed := range artEds {
-				if strings.ToLower(ed.ArtistKey) == ent.artistLower {
+	var matchedArtEd *db.ArtistEditorial
+	if artEds, err := e.store.ListArtistEditorial(); err == nil {
+		primaryKey := editorial.PrimaryArtistKey(ent.displayArtist)
+		for i := range artEds {
+			ed := &artEds[i]
+			k := strings.ToLower(ed.ArtistKey)
+			if k == ent.artistLower || (primaryKey != "" && k == primaryKey) {
+				matchedArtEd = ed
+				if resp.ArtistSummary == nil {
 					resp.ArtistSummary = ed.Summary
 					resp.ArtistFans = ed.Fans
 					resp.ArtistAlbumCount = ed.AlbumCount
 					resp.ArtistImageURL = ed.ImageURL
-					break
 				}
+				break
 			}
 		}
+	}
+	var trackStatNat *string
+	var trackStatAud []string
+	if statsList, err := e.store.ListTrackStats(); err == nil {
+		for _, st := range statsList {
+			if st.TrackID == ent.effectiveID || st.TrackID == ent.rec.TrackKey {
+				trackStatNat = st.ArtistNationality
+				trackStatAud = st.Audience
+				break
+			}
+		}
+	}
+	var albNat, albArtSum *string
+	var albAud []string
+	var albArtFans *int
+	if matchedAlbEd != nil {
+		albNat = matchedAlbEd.ArtistNationality
+		albAud = matchedAlbEd.Audience
+		albArtSum = matchedAlbEd.ArtistSummary
+		albArtFans = matchedAlbEd.ArtistFans
+	}
+	var artNat, artSum *string
+	var artAud []string
+	var artFans *int
+	if matchedArtEd != nil {
+		artNat = matchedArtEd.ArtistNationality
+		artAud = matchedArtEd.Audience
+		artSum = matchedArtEd.Summary
+		artFans = matchedArtEd.Fans
+	}
+	effNat, effAud := editorial.ResolveEffectiveNationalityAudience(
+		trackStatNat, trackStatAud,
+		ent.rec.ArtistNationality, ent.rec.Audience,
+		albNat, albAud, albArtSum, albArtFans,
+		artNat, artAud, artSum, artFans,
+	)
+	if effNat != "" {
+		resp.ArtistNationality = &effNat
+	}
+	if len(effAud) > 0 {
+		resp.Audience = effAud
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -1511,7 +1511,7 @@
       <span class="badge dim" id="sideModeBadge">HI-FI PLAYER</span>
     </div>
 
-    <div class="np-art-stage">
+    <div class="np-art-stage" style="cursor:pointer;" title="Click to open Track Properties (Origin, Audience, Specs)" onclick="if (currentTrackObj) openTrackPropertiesModal(currentTrackObj)">
       <img id="sideArt" src="/icon.png" alt="Now Playing Artwork" />
       <div class="np-stage-pill hidden" id="sideStagePill">
         <span class="eq-bars" id="sideStageEq"><i></i><i></i><i></i></span>
@@ -2711,30 +2711,140 @@ function renderTrackRow(tr, onPlay) {
     <span class="mono track-hide-sm">${fmtDur(tr.duration)}</span>
     <div class="row-actions">
       <button class="icon-btn accent-mint row-play-btn" title="Play / Pause">${ico("play")}</button>
+      <button class="btn btn-dim btn-sm" title="Track Properties &amp; Origin / Audience">ⓘ</button>
       <button class="btn btn-dim btn-sm" title="Add to Browser Queue">+ Q</button>
       <button class="btn btn-amber btn-sm" title="Add to AI Radio DJ">+ DJ</button>
       <button class="btn btn-mag btn-sm" title="Request in Party Mode">+ Party</button>
-      ${CAN_MUTATE ? `<button class="btn btn-dim btn-sm" title="Edit Artist Nationality &amp; Audience">🌍</button>` : ""}
     </div>
   `;
   const rowBtns = row.querySelectorAll(".row-actions button");
-  const [bPlay, bQ, bDJ, bParty, bMeta] = rowBtns;
+  const [bPlay, bProps, bQ, bDJ, bParty] = rowBtns;
   bPlay.onclick = e => {
     e.stopPropagation();
     if (currentTrackObj && currentTrackObj.id === tr.id) { togglePlay(); }
     else { onPlay(); }
   };
+  bProps.onclick = e => {
+    e.stopPropagation();
+    openTrackPropertiesModal(tr);
+  };
   bQ.onclick = e => { e.stopPropagation(); enqueueTrack(tr); };
   bDJ.onclick = e => { e.stopPropagation(); addTrackToDJ(tr.id, tr.title); };
   bParty.onclick = e => { e.stopPropagation(); addTrackToParty(tr.id, tr.title); };
-  if (bMeta) {
-    bMeta.onclick = e => {
-      e.stopPropagation();
-      openNationalityAudienceModal("track", tr.id, `${tr.artist} — ${tr.title}`, tr.artistNationality, tr.audience);
-    };
-  }
   row.ondblclick = onPlay;
   return row;
+}
+
+function openTrackPropertiesModal(tr) {
+  if (!tr) return;
+  const qual = tr.bitDepth && tr.sampleRate
+    ? `${tr.format} · ${tr.bitDepth}-bit / ${(tr.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")} kHz`
+    : (tr.bitrate ? `${tr.format} · ${tr.bitrate} kbps` : (tr.format || "Audio"));
+  const curNat = tr.artistNationality || "";
+  const curAud = Array.isArray(tr.audience) ? [...tr.audience] : [];
+  const presets = (webFacetsCache.nationalityPresets && webFacetsCache.nationalityPresets.length)
+    ? webFacetsCache.nationalityPresets
+    : ["Norwegian", "International", "Nordic", "Swedish", "Danish", "British", "American", "German", "French", "Canadian", "Irish", "Icelandic", "Australian", "Japanese"];
+
+  const body = document.getElementById("modalBody");
+  body.innerHTML = `
+    <div style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px;">
+      <img src="${artURL(tr.artworkHash, true)}" style="width:140px;height:140px;border-radius:10px;object-fit:cover;border:1px solid var(--border);" />
+      <div style="flex:1;min-width:220px;">
+        <div class="card-title" style="margin-bottom:3px;color:var(--mint);">TRACK PROPERTIES</div>
+        <h2 style="margin:0 0 4px;">${esc(tr.title)}</h2>
+        <div class="mono" style="margin-bottom:6px;color:var(--text-2);">${esc(tr.artist)} · ${esc(tr.album)}${tr.year ? " (" + tr.year + ")" : ""}</div>
+        <div style="margin-bottom:8px;">${renderStarsHTML(tr.userRating, "track", tr.id)}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:8px;">
+          <div style="padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+            <div class="stat-k">AUDIO</div>
+            <div style="font-size:11.5px;font-weight:700;">${esc(qual)}</div>
+          </div>
+          <div style="padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+            <div class="stat-k">DURATION${tr.bpm ? " · BPM" : ""}</div>
+            <div style="font-size:11.5px;font-weight:700;">${fmtDur(tr.duration)}${tr.bpm ? " · " + Math.round(tr.bpm) + " BPM" : ""}</div>
+          </div>
+          <div style="padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+            <div class="stat-k">GENRE · PLAYS</div>
+            <div style="font-size:11.5px;font-weight:700;">${esc(tr.genre || "—")}${tr.userPlayCount ? " · " + tr.userPlayCount + " plays" : ""}</div>
+          </div>
+          <div style="padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+            <div class="stat-k" style="color:var(--mint);">ARTIST NATIONALITY</div>
+            <div id="tpNatDisplay" style="font-size:11.5px;font-weight:700;">${esc(curNat || "Not set")}</div>
+          </div>
+          <div style="padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;">
+            <div class="stat-k" style="color:var(--cyan);">LISTENER AUDIENCE</div>
+            <div id="tpAudDisplay" style="font-size:11.5px;font-weight:700;color:var(--cyan);">${esc(curAud.length ? curAud.join(", ") : "Not set")}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${CAN_MUTATE ? `
+      <div style="padding:12px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
+        <div class="card-title" style="margin:0;color:var(--cyan);">EDIT ARTIST NATIONALITY &amp; LISTENER AUDIENCE</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+          <div>
+            <label class="stat-k" style="display:block;margin-bottom:4px;">Artist Nationality (Origin)</label>
+            <input id="tpNatInput" type="text" value="${esc(curNat)}" placeholder="e.g. Norwegian, British, American" style="width:100%;" />
+          </div>
+          <div>
+            <label class="stat-k" style="display:block;margin-bottom:4px;">Listener Audience (comma-separated)</label>
+            <input id="tpAudInput" type="text" value="${esc(curAud.join(", "))}" placeholder="e.g. Norwegian, International, Nordic" style="width:100%;" />
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--text-3);">Not singing language — who listens to this track (e.g. Alan Walker: Origin <strong>Norwegian</strong>, Audience <strong>International</strong>).</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;">
+          ${presets.map(p => `<button type="button" class="btn btn-dim btn-sm" style="padding:3px 8px;font-size:11px;" onclick="toggleTrackPropAudienceChip('${esc(p).replace(/'/g, "\\'")}')">${esc(p)}</button>`).join("")}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-dim btn-sm" style="color:var(--coral);" id="tpClearMetaBtn">Clear Override</button>
+          <button type="button" class="btn btn-mint btn-sm" id="tpSaveMetaBtn">Save Origin &amp; Audience</button>
+        </div>
+      </div>
+    ` : ""}
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn btn-dim" onclick="closeModal()">Close</button>
+    </div>
+  `;
+  if (CAN_MUTATE) {
+    const saveMeta = async (natVal, audList) => {
+      const res = await fetch("/api/v2/web/metadata", {
+        method: "POST",
+        headers: { ...HEADERS, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "track", id: tr.id, artistNationality: natVal, audience: audList })
+      });
+      if (!res.ok) { showToast("Failed to save track nationality & audience"); return; }
+      const d = await res.json();
+      tr.artistNationality = d.artistNationality || "";
+      tr.audience = Array.isArray(d.audience) ? d.audience : [];
+      document.getElementById("tpNatDisplay").textContent = tr.artistNationality || "Not set";
+      document.getElementById("tpAudDisplay").textContent = tr.audience.length ? tr.audience.join(", ") : "Not set";
+      showToast("Saved track origin & audience");
+      loadWebFacets();
+      loadTracks(tracksPage);
+    };
+    document.getElementById("tpSaveMetaBtn").onclick = () => {
+      const natVal = (document.getElementById("tpNatInput").value || "").trim();
+      const audList = (document.getElementById("tpAudInput").value || "").split(",").map(s => s.trim()).filter(Boolean);
+      saveMeta(natVal, audList);
+    };
+    document.getElementById("tpClearMetaBtn").onclick = () => {
+      document.getElementById("tpNatInput").value = "";
+      document.getElementById("tpAudInput").value = "";
+      saveMeta("", []);
+    };
+  }
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function toggleTrackPropAudienceChip(val) {
+  const inp = document.getElementById("tpAudInput");
+  if (!inp) return;
+  const parts = inp.value.split(",").map(s => s.trim()).filter(Boolean);
+  const idx = parts.findIndex(p => p.toLowerCase() === val.toLowerCase());
+  if (idx >= 0) parts.splice(idx, 1);
+  else parts.push(val);
+  inp.value = parts.join(", ");
 }
 
 // Updates EVERY visible track row (Library, Album/Artist/Playlist/Queue Modals, DJ Playlist, Sidebar)

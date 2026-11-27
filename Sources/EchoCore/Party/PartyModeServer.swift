@@ -220,6 +220,8 @@ public struct PartyTrackInfoResponse: Codable, Sendable {
     public var artistFans: Int?
     public var artistAlbumCount: Int?
     public var artistImageURL: String?
+    public var artistNationality: String?
+    public var audience: [String]?
     public var localArtistAlbumCount: Int
     public var localArtistTrackCount: Int
 
@@ -244,6 +246,8 @@ public struct PartyTrackInfoResponse: Codable, Sendable {
         artistFans: Int? = nil,
         artistAlbumCount: Int? = nil,
         artistImageURL: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
         localArtistAlbumCount: Int = 0,
         localArtistTrackCount: Int = 0
     ) {
@@ -267,6 +271,8 @@ public struct PartyTrackInfoResponse: Codable, Sendable {
         self.artistFans = artistFans
         self.artistAlbumCount = artistAlbumCount
         self.artistImageURL = artistImageURL
+        self.artistNationality = artistNationality
+        self.audience = audience
         self.localArtistAlbumCount = localArtistAlbumCount
         self.localArtistTrackCount = localArtistTrackCount
     }
