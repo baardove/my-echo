@@ -4,6 +4,7 @@ import Observation
 enum TVLibrarySource: String, CaseIterable, Identifiable {
     case mac = "My Echo Mac"
     case navidrome = "Navidrome"
+    case nas = "NAS / Files"
     var id: String { rawValue }
 }
 
@@ -40,8 +41,11 @@ final class TVEchoStore {
 
     let macClient = MacCatalogClient()
     let navidromeClient = TVNavidromeClient()
+    let fileServerClient = TVFileServerClient()
+    let nasProxy: TVLocalNASProxyServer
     let podcastService = TVPodcastService()
     let bonjourBrowser = TVBonjourMacBrowser()
+    let nasBonjourBrowser = TVBonjourFileServerBrowser()
     let player = TVAudioPlayer()
     private let partyRendererID: String = "apple-tv-\(UUID().uuidString.prefix(8))"
 
@@ -101,7 +105,30 @@ final class TVEchoStore {
     var navidromeArtists: [TVNavidromeArtist] = []
     var navidromePlaylists: [TVNavidromePlaylist] = []
 
-    // Search (Unified across Mac + Navidrome)
+    // NAS / File Server (SMB2/3, WebDAV & HTTP File Server)
+    var fileServerConfig: TVFileServerConfig = TVFileServerConfig()
+    var discoveredFileServers: [TVDiscoveredFileServer] = []
+    var availableSMBShares: [String] = []
+    var isLoadingSMBShares: Bool = false
+    var isConnectedToNAS: Bool = false
+    var isScanningNAS: Bool = false
+    var nasScanProgressText: String = ""
+    var nasStatusText: String?
+    var nasError: String?
+    var nasIndexSource: String = ""
+    var nasProxyPort: UInt16 = 0
+
+    var nasTracks: [TVNASTrack] = []
+    var nasAlbums: [TVNASAlbumGroup] = []
+    var nasRecentAlbums: [TVNASAlbumGroup] = []
+    var nasArtists: [TVNASArtistGroup] = []
+
+    var nasBrowsePath: String = ""
+    var nasBrowseEntries: [TVFileServerEntry] = []
+    var isLoadingNASFolder: Bool = false
+    var nasBrowseError: String?
+
+    // Search (Unified across Mac + Navidrome + NAS)
     var searchQuery: String = ""
     var navidromeSearchArtists: [TVNavidromeArtist] = []
     var navidromeSearchAlbums: [TVNavidromeAlbum] = []
@@ -128,14 +155,18 @@ final class TVEchoStore {
     private var remotePollTask: Task<Void, Never>?
     private var partyPollTask: Task<Void, Never>?
     private var navSearchTask: Task<Void, Never>?
+    private var nasScanTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     private var cachedMacCatalogVersion: String?
 
     init() {
+        self.nasProxy = TVLocalNASProxyServer(client: fileServerClient)
         loadSettings()
+        nasProxy.updateConfig(fileServerConfig)
         loadCachedMacCatalog()
         loadCachedNavidromeHome()
+        loadCachedNASCatalog()
         player.onNavidromeStreamPlayed = { [weak self] songID in
             guard let self, self.navidromeConfig.isConfigured else { return }
             let cfg = self.navidromeConfig
@@ -149,12 +180,24 @@ final class TVEchoStore {
 
         let shouldLoadMac = !effectiveMacURL.isEmpty && !pairingPIN.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shouldLoadNav = navidromeConfig.isConfigured && (navidromeConfig.isEnabled || activeSource == .navidrome)
+        let shouldLoadNAS = fileServerConfig.isConfigured && (fileServerConfig.isEnabled || activeSource == .nas)
+
+        Task {
+            await ensureNASProxyStarted()
+            if shouldLoadNAS {
+                await browseNASFolder("")
+            }
+        }
 
         if shouldLoadMac {
             Task {
                 await refreshMacCatalog(silent: true)
-                if !isConnectedToMac && tracks.isEmpty && navidromeConfig.isEnabled && navidromeConfig.isConfigured {
-                    activeSource = .navidrome
+                if !isConnectedToMac && tracks.isEmpty {
+                    if fileServerConfig.isEnabled && fileServerConfig.isConfigured {
+                        activeSource = .nas
+                    } else if navidromeConfig.isEnabled && navidromeConfig.isConfigured {
+                        activeSource = .navidrome
+                    }
                 }
             }
         }
@@ -203,6 +246,11 @@ final class TVEchoStore {
                 streamQuality: .original
             )
         }
+
+        if let data = defaults.data(forKey: "tv.fileServerConfig"),
+           let decoded = try? JSONDecoder().decode(TVFileServerConfig.self, from: data) {
+            fileServerConfig = decoded
+        }
     }
 
     private static var macCatalogCacheURL: URL? {
@@ -213,6 +261,11 @@ final class TVEchoStore {
     private static var navidromeHomeCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("navidrome_home_cache.json")
+    }
+
+    private static var nasCatalogCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("nas_catalog_cache.json")
     }
 
     private struct CachedNavidromeHome: Codable, Sendable {
@@ -281,6 +334,43 @@ final class TVEchoStore {
         }
     }
 
+    func saveFileServerSettings() {
+        if let data = try? JSONEncoder().encode(fileServerConfig) {
+            defaults.set(data, forKey: "tv.fileServerConfig")
+        }
+        nasProxy.updateConfig(fileServerConfig)
+    }
+
+    private func loadCachedNASCatalog() {
+        guard let url = Self.nasCatalogCacheURL,
+              let data = try? Data(contentsOf: url) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let cached = try? decoder.decode(TVNASCatalogCache.self, from: data),
+              cached.serverFingerprint == fileServerConfig.fingerprint else { return }
+        nasIndexSource = cached.indexSource
+        applyNASTracks(cached.tracks)
+        nasStatusText = "\(cached.tracks.count) tracks · \(nasAlbums.count) albums (cached)"
+    }
+
+    private func saveCachedNASCatalog(tracks: [TVNASTrack], indexSource: String, revision: Int?) {
+        guard let url = Self.nasCatalogCacheURL else { return }
+        let snapshot = TVNASCatalogCache(
+            serverFingerprint: fileServerConfig.fingerprint,
+            indexSource: indexSource,
+            myEchoRevision: revision,
+            scannedAt: Date(),
+            tracks: tracks
+        )
+        Task.detached(priority: .utility) {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
     func showToast(_ message: String) {
         toastMessage = message
         toastTask?.cancel()
@@ -312,6 +402,14 @@ final class TVEchoStore {
             }
         }
         bonjourBrowser.start()
+
+        nasBonjourBrowser.onServersUpdated = { [weak self] servers in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.discoveredFileServers = servers
+            }
+        }
+        nasBonjourBrowser.start()
     }
 
     func selectDiscoveredMac(_ server: TVDiscoveredMacServer) {
@@ -738,7 +836,359 @@ final class TVEchoStore {
         }
     }
 
+    // MARK: - NAS / File Server (SMB2/3, WebDAV & HTTP File Server)
+
+    func ensureNASProxyStarted() async {
+        nasProxy.updateConfig(fileServerConfig)
+        let p = await nasProxy.startIfNeeded()
+        if p > 0 && nasProxyPort != p {
+            nasProxyPort = p
+        }
+    }
+
+    func selectDiscoveredFileServer(_ server: TVDiscoveredFileServer) {
+        fileServerConfig.protocolType = server.protocolType
+        fileServerConfig.serverName = server.name
+        if server.protocolType == .smb {
+            fileServerConfig.host = server.host
+            fileServerConfig.port = server.port == 445 ? nil : Int(server.port)
+        } else {
+            let scheme = server.port == 443 ? "https" : "http"
+            let portPart = (server.port == 80 || server.port == 443) ? "" : ":\(server.port)"
+            fileServerConfig.host = "\(scheme)://\(server.host)\(portPart)"
+            fileServerConfig.port = nil
+        }
+        saveFileServerSettings()
+        showToast("Selected \(server.name) (\(server.protocolType.displayName))")
+        if server.protocolType == .smb {
+            Task { await loadSMBShares() }
+        }
+    }
+
+    func loadSMBShares() async {
+        guard fileServerConfig.canListShares else {
+            nasError = "Enter an SMB server IP or hostname first."
+            return
+        }
+        isLoadingSMBShares = true
+        nasError = nil
+        defer { isLoadingSMBShares = false }
+        let cfg = fileServerConfig
+        do {
+            let shares = try await fileServerClient.listSMBShares(config: cfg)
+            availableSMBShares = shares
+            if shares.isEmpty {
+                nasStatusText = "Connected to \(cfg.cleanHost), but no public shares were listed — type share name manually."
+            } else {
+                nasStatusText = "Found \(shares.count) shares on \(cfg.cleanHost)"
+                if fileServerConfig.cleanShare.isEmpty, let preferred = shares.first(where: {
+                    let l = $0.lowercased()
+                    return l.contains("music") || l.contains("audio") || l.contains("media")
+                }) ?? shares.first {
+                    fileServerConfig.shareName = preferred
+                    saveFileServerSettings()
+                }
+            }
+        } catch {
+            nasError = error.localizedDescription
+        }
+    }
+
+    func testAndConnectNAS(autoScanIfEmpty: Bool = true) async {
+        saveFileServerSettings()
+        await ensureNASProxyStarted()
+        await fileServerClient.resetConnection()
+        nasError = nil
+        nasStatusText = "Connecting to \(fileServerConfig.displayAddress)..."
+        let cfg = fileServerConfig
+        do {
+            let banner = try await fileServerClient.testConnection(config: cfg)
+            fileServerConfig.isEnabled = true
+            saveFileServerSettings()
+            isConnectedToNAS = true
+            nasStatusText = banner
+            showToast("Connected to \(fileServerConfig.effectiveTitle)")
+            await browseNASFolder("")
+            if autoScanIfEmpty && nasTracks.isEmpty {
+                await scanNASLibrary()
+            }
+        } catch {
+            isConnectedToNAS = false
+            nasError = error.localizedDescription
+            nasStatusText = "Connection failed"
+        }
+    }
+
+    func browseNASFolder(_ relativePath: String) async {
+        guard fileServerConfig.isConfigured else { return }
+        await ensureNASProxyStarted()
+        isLoadingNASFolder = true
+        nasBrowseError = nil
+        defer { isLoadingNASFolder = false }
+
+        let norm = TVNASMetadataParser.normalizeRelativePath(relativePath)
+        let cfg = fileServerConfig
+        do {
+            let entries = try await fileServerClient.listDirectory(relativePath: norm, config: cfg)
+            nasBrowsePath = norm
+            nasBrowseEntries = entries
+            isConnectedToNAS = true
+            if nasStatusText == nil {
+                nasStatusText = "Connected · \(fileServerConfig.effectiveTitle)"
+            }
+        } catch {
+            nasBrowseError = error.localizedDescription
+        }
+    }
+
+    func navigateNASUp() async {
+        guard !nasBrowsePath.isEmpty else { return }
+        var comps = nasBrowsePath.split(separator: "/").map(String.init)
+        comps.removeLast()
+        await browseNASFolder(comps.joined(separator: "/"))
+    }
+
+    func scanNASLibrary() async {
+        guard fileServerConfig.isConfigured else {
+            nasError = "Configure your NAS / File Server address first."
+            return
+        }
+        nasScanTask?.cancel()
+        await ensureNASProxyStarted()
+        saveFileServerSettings()
+        isScanningNAS = true
+        nasError = nil
+        nasScanProgressText = "Starting scan..."
+
+        let cfg = fileServerConfig
+        let client = fileServerClient
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await client.scanLibrary(config: cfg) { found, folders, status in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.nasScanProgressText = "\(status) (\(found) tracks · \(folders) folders)"
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self.nasIndexSource = result.indexSource
+                self.applyNASTracks(result.tracks)
+                self.saveCachedNASCatalog(
+                    tracks: result.tracks,
+                    indexSource: result.indexSource,
+                    revision: result.myEchoRevision
+                )
+                self.fileServerConfig.isEnabled = true
+                self.saveFileServerSettings()
+                self.isConnectedToNAS = true
+                let sourceTag = result.indexSource == ".myecho" ? "via .myecho index" : "scanned"
+                self.nasStatusText = "\(result.tracks.count) tracks · \(self.nasAlbums.count) albums (\(sourceTag))"
+                self.nasScanProgressText = ""
+                self.showToast("Loaded \(result.tracks.count) NAS tracks (\(self.nasAlbums.count) albums)")
+            } catch is CancellationError {
+                self.nasScanProgressText = "Scan cancelled"
+            } catch {
+                self.nasError = error.localizedDescription
+                self.nasScanProgressText = ""
+            }
+            self.isScanningNAS = false
+        }
+        nasScanTask = task
+        await task.value
+    }
+
+    func cancelNASScan() {
+        nasScanTask?.cancel()
+        nasScanTask = nil
+        isScanningNAS = false
+        nasScanProgressText = ""
+    }
+
+    private func applyNASTracks(_ newTracks: [TVNASTrack]) {
+        nasTracks = newTracks
+
+        let grouped = Dictionary(grouping: newTracks, by: \.albumKey)
+        var builtAlbums: [TVNASAlbumGroup] = []
+        builtAlbums.reserveCapacity(grouped.count)
+        for (key, albumTracks) in grouped {
+            let sortedTracks = albumTracks.sorted {
+                ($0.discNumber ?? 1, $0.trackNumber ?? 999, $0.title.localizedStandardCompare($1.title) == .orderedAscending ? 0 : 1)
+                < ($1.discNumber ?? 1, $1.trackNumber ?? 999, 1)
+            }
+            let first = sortedTracks[0]
+            let artPath = sortedTracks.compactMap(\.folderArtworkPath).first
+            let embPath = sortedTracks.first(where: \.hasEmbeddedArtwork)?.relativePath ?? sortedTracks.first?.relativePath
+            let year = sortedTracks.compactMap(\.year).first
+            builtAlbums.append(TVNASAlbumGroup(
+                id: key,
+                title: first.effectiveAlbum,
+                artist: first.effectiveArtist,
+                year: year,
+                artworkPath: artPath,
+                embeddedArtTrackPath: artPath == nil ? embPath : nil,
+                tracks: sortedTracks
+            ))
+        }
+        nasAlbums = builtAlbums.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        nasRecentAlbums = builtAlbums.sorted {
+            let aDate = $0.tracks.map(\.modifiedAt).max() ?? .distantPast
+            let bDate = $1.tracks.map(\.modifiedAt).max() ?? .distantPast
+            return aDate > bDate
+        }
+
+        let byArtist = Dictionary(grouping: builtAlbums) { $0.artist.lowercased() }
+        nasArtists = byArtist.values.map { list -> TVNASArtistGroup in
+            let sorted = list.sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+            let name = sorted.first?.artist ?? "Unknown Artist"
+            let count = sorted.reduce(0) { $0 + $1.tracks.count }
+            return TVNASArtistGroup(
+                id: name.lowercased(),
+                name: name,
+                albums: sorted,
+                trackCount: count,
+                artworkPath: sorted.compactMap(\.artworkPath).first,
+                embeddedArtTrackPath: sorted.compactMap(\.embeddedArtTrackPath).first
+            )
+        }.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func nasArtworkURL(artworkPath: String?, embeddedTrackPath: String? = nil) -> URL? {
+        guard nasProxyPort > 0 else { return nil }
+        return nasProxy.artworkURL(artworkPath: artworkPath, embeddedTrackPath: embeddedTrackPath)
+    }
+
+    func playableItem(from track: TVNASTrack) -> TVPlayableItem? {
+        guard nasProxyPort > 0,
+              let streamURL = nasProxy.streamURL(forRelativePath: track.relativePath) else {
+            return nil
+        }
+        let badge: String
+        switch fileServerConfig.protocolType {
+        case .smb: badge = "SMB NAS"
+        case .webdav: badge = "WEBDAV"
+        case .http: badge = "HTTP NAS"
+        }
+        let artURL = nasArtworkURL(
+            artworkPath: track.folderArtworkPath,
+            embeddedTrackPath: track.folderArtworkPath == nil ? track.relativePath : nil
+        )
+        return TVPlayableItem(
+            id: "nas-\(track.id)",
+            title: track.title,
+            artist: track.artist.isEmpty ? track.effectiveArtist : track.artist,
+            album: track.effectiveAlbum,
+            albumKey: track.albumKey,
+            duration: track.duration,
+            formatPrimary: track.formatPrimaryLabel,
+            formatDetail: track.formatDetailLabel,
+            isHiRes: track.isHiRes,
+            isLossless: track.isLossless,
+            artworkURL: artURL,
+            source: .nasStream(trackID: track.id, url: streamURL),
+            sourceBadge: badge
+        )
+    }
+
+    func playNASTracks(_ trackList: [TVNASTrack], startingAt index: Int = 0, openNowPlaying shouldOpenNowPlaying: Bool = true) {
+        Task {
+            await ensureNASProxyStarted()
+            let items = trackList.compactMap(playableItem(from:))
+            guard !items.isEmpty else {
+                showToast("NAS proxy is not ready yet — try again")
+                return
+            }
+            player.play(items: items, startingAt: min(index, items.count - 1))
+            if shouldOpenNowPlaying {
+                openNowPlaying()
+            }
+        }
+    }
+
+    func enqueueNASTrack(_ track: TVNASTrack) {
+        Task {
+            await ensureNASProxyStarted()
+            guard let item = playableItem(from: track) else { return }
+            player.enqueue(item)
+            showToast("Added \"\(track.title)\" to Queue (\(player.queue.count))")
+        }
+    }
+
+    func enqueueNASTracks(_ trackList: [TVNASTrack], label: String) {
+        Task {
+            await ensureNASProxyStarted()
+            let items = trackList.compactMap(playableItem(from:))
+            guard !items.isEmpty else { return }
+            player.enqueueAll(items)
+            showToast("Added \"\(label)\" (\(items.count) tracks) to Queue")
+        }
+    }
+
+    func handleNASTrackTap(in trackList: [TVNASTrack], at index: Int) {
+        guard trackList.indices.contains(index) else { return }
+        switch libraryTapMode {
+        case .playNow:
+            playNASTracks(trackList, startingAt: index)
+        case .addToQueue:
+            enqueueNASTrack(trackList[index])
+        }
+    }
+
+    func playNASAlbum(_ album: TVNASAlbumGroup, startingAt index: Int = 0) {
+        playNASTracks(album.tracks, startingAt: index)
+    }
+
+    func tracksFromCurrentNASFolder() -> [TVNASTrack] {
+        let folderArt = TVFileServerClient.pickBestFolderArtwork(in: nasBrowseEntries)
+        let indexedByPath = Dictionary(uniqueKeysWithValues: nasTracks.map { ($0.relativePath, $0) })
+        return nasBrowseEntries.filter(\.isAudioFile).map { entry in
+            if let existing = indexedByPath[entry.relativePath] {
+                return existing
+            }
+            return TVNASMetadataParser.buildTrack(entry: entry, parsed: nil, folderArtworkPath: folderArt)
+        }
+    }
+
+    func handleCurrentNASFolderAudioTap(at audioIndex: Int) {
+        let folderTracks = tracksFromCurrentNASFolder()
+        handleNASTrackTap(in: folderTracks, at: audioIndex)
+    }
+
+    func playCurrentNASFolder() {
+        let folderTracks = tracksFromCurrentNASFolder()
+        guard !folderTracks.isEmpty else { return }
+        if libraryTapMode == .addToQueue {
+            let label = nasBrowsePath.isEmpty ? fileServerConfig.effectiveTitle : (nasBrowsePath as NSString).lastPathComponent
+            enqueueNASTracks(folderTracks, label: label)
+        } else {
+            playNASTracks(folderTracks, startingAt: 0)
+        }
+    }
+
     // MARK: - Unified Search
+
+    func filteredNASAlbums(query: String) -> [TVNASAlbumGroup] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        return nasAlbums.filter {
+            $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q)
+        }
+    }
+
+    func filteredNASTracks(query: String) -> [TVNASTrack] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        return Array(nasTracks.filter {
+            $0.title.lowercased().contains(q)
+                || $0.artist.lowercased().contains(q)
+                || $0.album.lowercased().contains(q)
+                || $0.fileName.lowercased().contains(q)
+        }.prefix(40))
+    }
 
     func filteredMacAlbums(query: String) -> [TVAlbumGroup] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

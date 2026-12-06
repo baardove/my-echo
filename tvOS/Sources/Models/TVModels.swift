@@ -360,12 +360,13 @@ struct TVArtistGroup: Identifiable, Hashable, Sendable {
     var artworkHash: String?
 }
 
-// MARK: - Unified Playable Item (Mac LAN Stream, Navidrome Stream, or Podcast Stream)
+// MARK: - Unified Playable Item (Mac LAN Stream, Navidrome Stream, NAS/File Server Stream, or Podcast Stream)
 
 struct TVPlayableItem: Identifiable, Hashable, Sendable {
     enum SourceKind: Hashable, Sendable {
         case macStream(trackID: String, url: URL)
         case navidromeStream(songID: String, url: URL)
+        case nasStream(trackID: String, url: URL)
         case podcastStream(episodeID: String, url: URL)
     }
 
@@ -468,4 +469,246 @@ struct TVNavidromePlaylist: Identifiable, Codable, Hashable, Sendable {
     var songCount: Int
     var duration: Int
     var coverArt: String?
+}
+
+// MARK: - NAS / File Server Models (SMB2/3, WebDAV & HTTP File Server)
+
+enum TVFileServerProtocol: String, Codable, CaseIterable, Identifiable, Sendable {
+    case smb = "smb"
+    case webdav = "webdav"
+    case http = "http"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .smb: return "SMB Share"
+        case .webdav: return "WebDAV"
+        case .http: return "HTTP Files"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .smb: return "externaldrive.connected.to.line.below.fill"
+        case .webdav: return "globe.badge.chevron.backward"
+        case .http: return "network"
+        }
+    }
+
+    var defaultPort: Int {
+        switch self {
+        case .smb: return 445
+        case .webdav: return 80
+        case .http: return 80
+        }
+    }
+}
+
+struct TVFileServerConfig: Codable, Hashable, Sendable {
+    var isEnabled: Bool = false
+    var protocolType: TVFileServerProtocol = .smb
+    var serverName: String = ""
+    var host: String = ""
+    var port: Int? = nil
+    var shareName: String = ""
+    var basePath: String = ""
+    var username: String = ""
+    var password: String = ""
+    var domain: String = ""
+    var readEmbeddedTagsOnScan: Bool = true
+
+    var cleanHost: String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var cleanShare: String {
+        shareName.trimmingCharacters(in: CharacterSet(charactersIn: "/\\ \t\n\r"))
+    }
+
+    var cleanBasePath: String {
+        basePath.trimmingCharacters(in: CharacterSet(charactersIn: "/\\ \t\n\r"))
+    }
+
+    var isConfigured: Bool {
+        guard !cleanHost.isEmpty else { return false }
+        if protocolType == .smb {
+            return !cleanShare.isEmpty
+        }
+        return true
+    }
+
+    var canListShares: Bool {
+        protocolType == .smb && !cleanHost.isEmpty
+    }
+
+    var effectiveTitle: String {
+        let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        if protocolType == .smb && !cleanShare.isEmpty {
+            return "\(cleanHost)/\(cleanShare)"
+        }
+        return cleanHost.isEmpty ? "NAS / File Server" : cleanHost
+    }
+
+    var displayAddress: String {
+        switch protocolType {
+        case .smb:
+            var s = "smb://\(cleanHost)"
+            if let port, port > 0, port != 445 { s += ":\(port)" }
+            if !cleanShare.isEmpty { s += "/\(cleanShare)" }
+            if !cleanBasePath.isEmpty { s += "/\(cleanBasePath)" }
+            return s
+        case .webdav, .http:
+            var raw = cleanHost
+            if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") {
+                raw = "http://" + raw
+            }
+            while raw.hasSuffix("/") { raw.removeLast() }
+            if !cleanBasePath.isEmpty {
+                raw += "/\(cleanBasePath)"
+            }
+            return raw
+        }
+    }
+
+    var fingerprint: String {
+        "\(protocolType.rawValue)|\(cleanHost.lowercased())|\(port ?? 0)|\(cleanShare.lowercased())|\(cleanBasePath.lowercased())"
+    }
+}
+
+struct TVDiscoveredFileServer: Identifiable, Hashable, Sendable {
+    var id: String { "\(protocolType.rawValue)-\(name)-\(host):\(port)" }
+    var name: String
+    var host: String
+    var port: UInt16
+    var protocolType: TVFileServerProtocol
+}
+
+struct TVFileServerEntry: Identifiable, Codable, Hashable, Sendable {
+    var id: String { relativePath }
+    var name: String
+    var relativePath: String
+    var isDirectory: Bool
+    var fileSize: Int64
+    var modifiedAt: Date?
+
+    var fileExtension: String {
+        (name as NSString).pathExtension.lowercased()
+    }
+
+    var isAudioFile: Bool {
+        !isDirectory && Self.supportedAudioExtensions.contains(fileExtension)
+    }
+
+    var isImageFile: Bool {
+        !isDirectory && Self.supportedImageExtensions.contains(fileExtension)
+    }
+
+    static let supportedAudioExtensions: Set<String> = [
+        "flac", "alac", "m4a", "mp3", "wav", "aiff", "aif", "aac", "caf", "mp4", "opus", "ogg"
+    ]
+
+    static let supportedImageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "webp"
+    ]
+
+    static let preferredArtworkFilenames: [String] = [
+        "cover.jpg", "cover.jpeg", "cover.png",
+        "folder.jpg", "folder.jpeg", "folder.png",
+        "front.jpg", "front.jpeg", "front.png",
+        "album.jpg", "album.jpeg", "album.png",
+        "artwork.jpg", "artwork.jpeg", "artwork.png"
+    ]
+}
+
+struct TVNASTrack: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var relativePath: String
+    var fileName: String
+    var title: String
+    var artist: String
+    var albumArtist: String
+    var album: String
+    var trackNumber: Int?
+    var discNumber: Int?
+    var year: Int?
+    var genre: String?
+    var duration: TimeInterval
+    var format: String
+    var fileExtension: String
+    var sampleRate: Int?
+    var bitDepth: Int?
+    var bitrate: Int?
+    var fileSize: Int64
+    var modifiedAt: Date
+    var folderArtworkPath: String?
+    var hasEmbeddedArtwork: Bool = false
+
+    var effectiveArtist: String {
+        let aa = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !aa.isEmpty { return aa }
+        let a = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return a.isEmpty ? "Unknown Artist" : a
+    }
+
+    var effectiveAlbum: String {
+        let a = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        return a.isEmpty ? "Unknown Album" : a
+    }
+
+    var albumKey: String {
+        "\(effectiveArtist.lowercased())::\(effectiveAlbum.lowercased())"
+    }
+
+    var formatPrimaryLabel: String {
+        format.uppercased()
+    }
+
+    var formatDetailLabel: String? {
+        if let bitDepth, let sampleRate, sampleRate > 0 {
+            let khz = Double(sampleRate) / 1000.0
+            let khzStr = khz.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(khz))" : String(format: "%.1f", khz)
+            return "\(bitDepth)b/\(khzStr)kHz"
+        }
+        if let bitrate, bitrate > 0 {
+            return "\(bitrate)k"
+        }
+        return nil
+    }
+
+    var isHiRes: Bool {
+        (bitDepth ?? 0) >= 24 || (sampleRate ?? 0) >= 88_200
+    }
+
+    var isLossless: Bool {
+        ["flac", "alac", "wav", "aiff", "aif"].contains(format.lowercased())
+    }
+}
+
+struct TVNASAlbumGroup: Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var artist: String
+    var year: Int?
+    var artworkPath: String?
+    var embeddedArtTrackPath: String?
+    var tracks: [TVNASTrack]
+}
+
+struct TVNASArtistGroup: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var albums: [TVNASAlbumGroup]
+    var trackCount: Int
+    var artworkPath: String?
+    var embeddedArtTrackPath: String?
+}
+
+struct TVNASCatalogCache: Codable, Sendable {
+    var serverFingerprint: String
+    var indexSource: String
+    var myEchoRevision: Int?
+    var scannedAt: Date
+    var tracks: [TVNASTrack]
 }

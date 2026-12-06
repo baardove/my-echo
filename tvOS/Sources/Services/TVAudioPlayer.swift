@@ -403,7 +403,7 @@ final class TVAudioPlayer: NSObject {
 
         let streamURL: URL
         switch item.source {
-        case .macStream(_, let u), .navidromeStream(_, let u), .podcastStream(_, let u):
+        case .macStream(_, let u), .navidromeStream(_, let u), .nasStream(_, let u), .podcastStream(_, let u):
             streamURL = u
         }
 

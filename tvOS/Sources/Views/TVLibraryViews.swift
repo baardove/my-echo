@@ -7,6 +7,26 @@ struct TVHomeView: View {
     @State private var selectedMacAlbum: TVAlbumGroup?
     @State private var selectedMacPlaylist: TVPlaylist?
     @State private var selectedNavAlbum: TVNavidromeAlbum?
+    @State private var selectedNASAlbum: TVNASAlbumGroup?
+
+    private var heroTitle: String {
+        switch store.activeSource {
+        case .mac:
+            return store.isConnectedToMac ? store.macServerName : "Connect Your Mac, NAS, or Navidrome"
+        case .navidrome:
+            return "Navidrome Streaming"
+        case .nas:
+            return store.fileServerConfig.isConfigured ? store.fileServerConfig.effectiveTitle : "NAS / File Server"
+        }
+    }
+
+    private func sourceIcon(for src: TVLibrarySource) -> String {
+        switch src {
+        case .mac: return "laptopcomputer"
+        case .navidrome: return "dot.radiowaves.left.and.right"
+        case .nas: return "externaldrive.connected.to.line.below.fill"
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -18,9 +38,7 @@ struct TVHomeView: View {
                             .font(.system(size: 16, weight: .bold, design: .monospaced))
                             .tracking(2.4)
                             .foregroundStyle(EchoTVTheme.neoMint)
-                        Text(store.activeSource == .mac
-                             ? (store.isConnectedToMac ? store.macServerName : "Connect Your Mac or Navidrome")
-                             : "Navidrome Streaming")
+                        Text(heroTitle)
                             .font(.system(size: 46, weight: .black, design: .rounded))
                             .foregroundStyle(EchoTVTheme.textPrimary)
                     }
@@ -31,24 +49,27 @@ struct TVHomeView: View {
                     HStack(spacing: 14) {
                         ForEach(TVLibrarySource.allCases) { src in
                             let selected = store.activeSource == src
+                            let accent = src == .nas ? EchoTVTheme.hiResGold : (src == .navidrome ? EchoTVTheme.neoCyan : EchoTVTheme.neoMint)
                             Button {
                                 store.activeSource = src
                                 if src == .navidrome && store.navidromeAlbums.isEmpty && store.navidromeConfig.isConfigured {
                                     Task { await store.refreshNavidromeHome() }
+                                } else if src == .nas && store.nasBrowseEntries.isEmpty && store.fileServerConfig.isConfigured {
+                                    Task { await store.browseNASFolder("") }
                                 }
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: src == .mac ? "laptopcomputer" : "dot.radiowaves.left.and.right")
+                                    Image(systemName: sourceIcon(for: src))
                                     Text(src.rawValue)
                                 }
                                 .font(.system(size: 20, weight: .bold))
                                 .padding(.horizontal, 22)
                                 .padding(.vertical, 12)
-                                .background(selected ? EchoTVTheme.neoMint : EchoTVTheme.surfaceElevated)
+                                .background(selected ? accent : EchoTVTheme.surfaceElevated)
                                 .foregroundStyle(selected ? Color.black : EchoTVTheme.textPrimary)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
-                            .buttonStyle(EchoTVButtonStyle(cornerRadius: 12))
+                            .buttonStyle(EchoTVButtonStyle(cornerRadius: 12, accent: accent))
                         }
                     }
                 }
@@ -130,10 +151,13 @@ struct TVHomeView: View {
                 }
 
                 // Main Home Shelves
-                if store.activeSource == .mac {
+                switch store.activeSource {
+                case .mac:
                     macHomeShelves
-                } else {
+                case .navidrome:
                     navidromeHomeShelves
+                case .nas:
+                    TVNASHomeShelves(selectedNASAlbum: $selectedNASAlbum)
                 }
             }
             .padding(.horizontal, 60)
@@ -148,6 +172,9 @@ struct TVHomeView: View {
         }
         .navigationDestination(item: $selectedNavAlbum) { album in
             TVNavidromeAlbumDetailView(album: album)
+        }
+        .navigationDestination(item: $selectedNASAlbum) { album in
+            TVNASAlbumDetailView(album: album)
         }
     }
 
@@ -342,6 +369,7 @@ struct TVLibraryView: View {
         case artists = "Artists"
         case tracks = "Tracks"
         case playlists = "Playlists"
+        case folders = "Folders"
         var id: String { rawValue }
     }
 
@@ -354,43 +382,66 @@ struct TVLibraryView: View {
     @State private var selectedNavAlbum: TVNavidromeAlbum?
     @State private var selectedNavArtist: TVNavidromeArtist?
     @State private var selectedNavPlaylist: TVNavidromePlaylist?
+    @State private var selectedNASAlbum: TVNASAlbumGroup?
+    @State private var selectedNASArtist: TVNASArtistGroup?
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 270, maximum: 300), spacing: 36)
     ]
 
+    private var visibleSections: [Section] {
+        switch store.activeSource {
+        case .mac, .navidrome:
+            return [.albums, .artists, .tracks, .playlists]
+        case .nas:
+            return [.folders, .albums, .artists, .tracks]
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
                 HStack(spacing: 14) {
-                    ForEach(Section.allCases) { s in
+                    ForEach(visibleSections) { s in
                         let countLabel: String = {
-                            if store.activeSource == .mac {
+                            switch store.activeSource {
+                            case .mac:
                                 switch s {
                                 case .albums: return "Albums (\(store.albums.count))"
                                 case .artists: return "Artists (\(store.artists.count))"
                                 case .tracks: return "Tracks (\(store.tracks.count))"
                                 case .playlists: return "Playlists (\(store.playlists.count))"
+                                case .folders: return "Folders"
                                 }
-                            } else {
+                            case .navidrome:
                                 switch s {
                                 case .albums: return "Albums (\(store.navidromeAlbums.count))"
                                 case .artists: return "Artists (\(store.navidromeArtists.count))"
                                 case .tracks: return "Tracks"
                                 case .playlists: return "Playlists (\(store.navidromePlaylists.count))"
+                                case .folders: return "Folders"
+                                }
+                            case .nas:
+                                switch s {
+                                case .folders: return "Folders"
+                                case .albums: return "Albums (\(store.nasAlbums.count))"
+                                case .artists: return "Artists (\(store.nasArtists.count))"
+                                case .tracks: return "Tracks (\(store.nasTracks.count))"
+                                case .playlists: return "Playlists"
                                 }
                             }
                         }()
+                        let secAccent = store.activeSource == .nas ? EchoTVTheme.hiResGold : EchoTVTheme.neoMint
                         Button(countLabel) {
                             section = s
                         }
                         .font(.system(size: 20, weight: .bold))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
-                        .background(section == s ? EchoTVTheme.neoMint : EchoTVTheme.surfaceElevated)
+                        .background(section == s ? secAccent : EchoTVTheme.surfaceElevated)
                         .foregroundStyle(section == s ? Color.black : EchoTVTheme.textPrimary)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 10))
+                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 10, accent: secAccent))
                     }
 
                     Divider()
@@ -398,19 +449,32 @@ struct TVLibraryView: View {
                         .background(EchoTVTheme.borderStrong)
 
                     ForEach(TVLibrarySource.allCases) { src in
+                        let srcAccent = src == .nas ? EchoTVTheme.hiResGold : EchoTVTheme.neoCyan
                         Button(src.rawValue) {
                             store.activeSource = src
-                            if src == .navidrome && store.navidromeAlbums.isEmpty && store.navidromeConfig.isConfigured {
-                                Task { await store.refreshNavidromeHome() }
+                            if src == .navidrome {
+                                if section == .folders { section = .albums }
+                                if store.navidromeAlbums.isEmpty && store.navidromeConfig.isConfigured {
+                                    Task { await store.refreshNavidromeHome() }
+                                }
+                            } else if src == .nas {
+                                if section == .playlists || store.nasAlbums.isEmpty {
+                                    section = .folders
+                                }
+                                if store.nasBrowseEntries.isEmpty && store.fileServerConfig.isConfigured {
+                                    Task { await store.browseNASFolder("") }
+                                }
+                            } else {
+                                if section == .folders { section = .albums }
                             }
                         }
                         .font(.system(size: 17, weight: .bold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(store.activeSource == src ? EchoTVTheme.neoCyan : EchoTVTheme.surface)
+                        .background(store.activeSource == src ? srcAccent : EchoTVTheme.surface)
                         .foregroundStyle(store.activeSource == src ? Color.black : EchoTVTheme.textSecondary)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 8, accent: EchoTVTheme.neoCyan))
+                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 8, accent: srcAccent))
                     }
 
                     Spacer()
@@ -418,22 +482,34 @@ struct TVLibraryView: View {
                     TVLibraryModeToggle()
                 }
 
-                if store.activeSource == .mac {
+                switch store.activeSource {
+                case .mac:
                     macLibraryContent
-                } else {
+                case .navidrome:
                     navidromeLibraryContent
+                case .nas:
+                    nasLibraryContent
                 }
             }
             .padding(.horizontal, 60)
             .padding(.vertical, 36)
         }
         .background(EchoTVTheme.canvas)
+        .onAppear {
+            if store.activeSource == .nas && (section == .playlists || (section == .albums && store.nasAlbums.isEmpty)) {
+                section = .folders
+            } else if store.activeSource != .nas && section == .folders {
+                section = .albums
+            }
+        }
         .navigationDestination(item: $selectedMacAlbum) { TVMacAlbumDetailView(album: $0) }
         .navigationDestination(item: $selectedMacArtist) { TVMacArtistDetailView(artist: $0) }
         .navigationDestination(item: $selectedMacPlaylist) { TVMacPlaylistDetailView(playlist: $0) }
         .navigationDestination(item: $selectedNavAlbum) { TVNavidromeAlbumDetailView(album: $0) }
         .navigationDestination(item: $selectedNavArtist) { TVNavidromeArtistDetailView(artist: $0) }
         .navigationDestination(item: $selectedNavPlaylist) { TVNavidromePlaylistDetailView(playlist: $0) }
+        .navigationDestination(item: $selectedNASAlbum) { TVNASAlbumDetailView(album: $0) }
+        .navigationDestination(item: $selectedNASArtist) { TVNASArtistDetailView(artist: $0) }
     }
 
     @ViewBuilder
@@ -576,6 +652,9 @@ struct TVLibraryView: View {
                     }
                 }
             }
+
+        case .folders:
+            EmptyView()
         }
     }
 
@@ -835,6 +914,137 @@ struct TVLibraryView: View {
                     .buttonStyle(EchoTVButtonStyle(cornerRadius: 12))
                 }
             }
+
+        case .folders:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var nasLibraryContent: some View {
+        switch section {
+        case .folders, .playlists:
+            TVNASFolderBrowserView()
+
+        case .albums:
+            if store.nasAlbums.isEmpty {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("No Indexed NAS Albums Yet")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(EchoTVTheme.textPrimary)
+                    Text("Scan your NAS / file server share to group all tracks into Albums & Artists with cover art, or switch to Folders to browse immediately.")
+                        .font(.system(size: 20))
+                        .foregroundStyle(EchoTVTheme.textSecondary)
+                    HStack(spacing: 16) {
+                        Button {
+                            Task { await store.scanNASLibrary() }
+                        } label: {
+                            Label(store.isScanningNAS ? "Scanning..." : "Scan NAS Library", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 20, weight: .bold))
+                                .padding(.horizontal, 26)
+                                .padding(.vertical, 14)
+                                .background(EchoTVTheme.hiResGold)
+                                .foregroundStyle(Color.black)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 12, accent: EchoTVTheme.hiResGold))
+
+                        Button {
+                            section = .folders
+                        } label: {
+                            Label("Open Folder Browser", systemImage: "folder.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 14)
+                                .background(EchoTVTheme.surfaceElevated)
+                                .foregroundStyle(EchoTVTheme.textPrimary)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(EchoTVButtonStyle(cornerRadius: 12, accent: EchoTVTheme.hiResGold))
+                    }
+                }
+                .padding(34)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(EchoTVTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 40) {
+                    ForEach(store.nasAlbums) { album in
+                        TVAlbumCardTile(
+                            title: album.title,
+                            subtitle: album.artist,
+                            year: album.year,
+                            artworkURL: store.nasArtworkURL(
+                                artworkPath: album.artworkPath,
+                                embeddedTrackPath: album.embeddedArtTrackPath
+                            )
+                        ) {
+                            selectedNASAlbum = album
+                        }
+                    }
+                }
+            }
+
+        case .artists:
+            if store.nasArtists.isEmpty {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("No Indexed NAS Artists Yet")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(EchoTVTheme.textPrimary)
+                    Text("Scan your NAS share to organize your collection by artist.")
+                        .font(.system(size: 20))
+                        .foregroundStyle(EchoTVTheme.textSecondary)
+                    Button {
+                        Task { await store.scanNASLibrary() }
+                    } label: {
+                        Label("Scan NAS Library", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 20, weight: .bold))
+                            .padding(.horizontal, 26)
+                            .padding(.vertical, 14)
+                            .background(EchoTVTheme.hiResGold)
+                            .foregroundStyle(Color.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(EchoTVButtonStyle(cornerRadius: 12, accent: EchoTVTheme.hiResGold))
+                }
+                .padding(34)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(EchoTVTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 36) {
+                    ForEach(store.nasArtists) { artist in
+                        Button {
+                            selectedNASArtist = artist
+                        } label: {
+                            VStack(alignment: .leading, spacing: 12) {
+                                TVArtworkView(
+                                    url: store.nasArtworkURL(
+                                        artworkPath: artist.artworkPath,
+                                        embeddedTrackPath: artist.embeddedArtTrackPath
+                                    ),
+                                    cornerRadius: 130,
+                                    fallbackIcon: "person.wave.2.fill"
+                                )
+                                .frame(width: 240, height: 240)
+                                Text(artist.name)
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundStyle(EchoTVTheme.textPrimary)
+                                    .lineLimit(1)
+                                Text("\(artist.albums.count) albums · \(artist.trackCount) tracks")
+                                    .font(.system(size: 16, design: .monospaced))
+                                    .foregroundStyle(EchoTVTheme.textSecondary)
+                            }
+                            .padding(14)
+                            .background(EchoTVTheme.surface)
+                        }
+                        .buttonStyle(.card)
+                    }
+                }
+            }
+
+        case .tracks:
+            TVNASTracksSectionView(trackSearchQuery: $trackSearchQuery)
         }
     }
 }
@@ -1389,11 +1599,14 @@ struct TVSearchView: View {
     @Environment(TVEchoStore.self) private var store
     @State private var selectedMacAlbum: TVAlbumGroup?
     @State private var selectedNavAlbum: TVNavidromeAlbum?
+    @State private var selectedNASAlbum: TVNASAlbumGroup?
 
     var body: some View {
         @Bindable var bindableStore = store
         let macAlbums = store.filteredMacAlbums(query: store.searchQuery)
         let macTracks = store.filteredMacTracks(query: store.searchQuery)
+        let nasAlbums = store.filteredNASAlbums(query: store.searchQuery)
+        let nasTracks = store.filteredNASTracks(query: store.searchQuery)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 36) {
@@ -1402,7 +1615,7 @@ struct TVSearchView: View {
                         Text("Search Your Entire Hi-Fi Collection")
                             .font(.system(size: 36, weight: .black, design: .rounded))
                             .foregroundStyle(EchoTVTheme.textPrimary)
-                        Text("Use Siri dictation or the keyboard to search albums and tracks across My Echo on Mac and Navidrome simultaneously.")
+                        Text("Use Siri dictation or the keyboard to search albums and tracks across My Echo on Mac, NAS / File Server, and Navidrome simultaneously.")
                             .font(.system(size: 22))
                             .foregroundStyle(EchoTVTheme.textSecondary)
                     }
@@ -1515,6 +1728,75 @@ struct TVSearchView: View {
                             }
                         }
                     }
+
+                    if !nasAlbums.isEmpty {
+                        VStack(alignment: .leading, spacing: 18) {
+                            TVSectionHeader(eyebrow: "NAS / File Server", title: "Albums", trailing: "\(nasAlbums.count)")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 32) {
+                                    ForEach(nasAlbums.prefix(20)) { alb in
+                                        TVAlbumCardTile(
+                                            title: alb.title,
+                                            subtitle: alb.artist,
+                                            year: alb.year,
+                                            artworkURL: store.nasArtworkURL(
+                                                artworkPath: alb.artworkPath,
+                                                embeddedTrackPath: alb.embeddedArtTrackPath
+                                            )
+                                        ) {
+                                            selectedNASAlbum = alb
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 20)
+                            }
+                        }
+                    }
+
+                    if !nasTracks.isEmpty {
+                        VStack(alignment: .leading, spacing: 16) {
+                            TVSectionHeader(eyebrow: "NAS / File Server", title: "Tracks", trailing: "\(nasTracks.count)")
+                            LazyVStack(spacing: 10) {
+                                ForEach(Array(nasTracks.enumerated()), id: \.element.id) { idx, track in
+                                    Button {
+                                        store.handleNASTrackTap(in: nasTracks, at: idx)
+                                    } label: {
+                                        HStack(spacing: 18) {
+                                            TVArtworkView(
+                                                url: store.nasArtworkURL(
+                                                    artworkPath: track.folderArtworkPath,
+                                                    embeddedTrackPath: track.folderArtworkPath == nil ? track.relativePath : nil
+                                                ),
+                                                cornerRadius: 8
+                                            )
+                                            .frame(width: 60, height: 60)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(track.title)
+                                                    .font(.system(size: 22, weight: .bold))
+                                                    .foregroundStyle(EchoTVTheme.textPrimary)
+                                                Text("\(track.artist) · \(track.effectiveAlbum)")
+                                                    .font(.system(size: 17))
+                                                    .foregroundStyle(EchoTVTheme.textSecondary)
+                                            }
+                                            Spacer()
+                                            Text(track.formatPrimaryLabel)
+                                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(EchoTVTheme.hiResGold)
+                                            if track.duration > 0 {
+                                                Text(TVFormatters.duration(track.duration))
+                                                    .font(.system(size: 18, design: .monospaced))
+                                                    .foregroundStyle(EchoTVTheme.textMuted)
+                                            }
+                                        }
+                                        .padding(16)
+                                        .background(EchoTVTheme.surface)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    }
+                                    .buttonStyle(EchoTVButtonStyle(cornerRadius: 12, accent: EchoTVTheme.hiResGold))
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 60)
@@ -1527,5 +1809,6 @@ struct TVSearchView: View {
         }
         .navigationDestination(item: $selectedMacAlbum) { TVMacAlbumDetailView(album: $0) }
         .navigationDestination(item: $selectedNavAlbum) { TVNavidromeAlbumDetailView(album: $0) }
+        .navigationDestination(item: $selectedNASAlbum) { TVNASAlbumDetailView(album: $0) }
     }
 }

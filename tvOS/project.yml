@@ -24,12 +24,18 @@ schemes:
       config: Debug
     archive:
       config: Release
+packages:
+  AMSMB2:
+    url: https://github.com/amosavian/AMSMB2
+    from: 4.0.3
 targets:
   MyEchoTV:
     type: application
     platform: tvOS
     sources:
       - path: Sources
+    dependencies:
+      - package: AMSMB2
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.myecho.tvos
@@ -46,8 +52,11 @@ targets:
         CFBundleDisplayName: My Echo
         UIBackgroundModes:
           - audio
-        NSLocalNetworkUsageDescription: "My Echo discovers your Mac over local Wi-Fi/Ethernet to stream your Hi-Fi music library, podcasts, Party Mode display, and control Mac playback."
+        NSLocalNetworkUsageDescription: "My Echo discovers your Mac, My Echo Server, and NAS/SMB/WebDAV file servers over local Wi-Fi/Ethernet to stream your Hi-Fi music library, podcasts, Party Mode display, and control Mac playback."
         NSBonjourServices:
           - _myecho-sync._tcp
+          - _smb._tcp
+          - _webdav._tcp
+          - _webdavs._tcp
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

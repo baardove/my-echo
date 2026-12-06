@@ -28,9 +28,12 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_myecho-sync._tcp</string>
+		<string>_smb._tcp</string>
+		<string>_webdav._tcp</string>
+		<string>_webdavs._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>My Echo discovers your Mac over local Wi-Fi/Ethernet to stream your Hi-Fi music library, podcasts, Party Mode display, and control Mac playback.</string>
+	<string>My Echo discovers your Mac, My Echo Server, and NAS/SMB/WebDAV file servers over local Wi-Fi/Ethernet to stream your Hi-Fi music library, podcasts, Party Mode display, and control Mac playback.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
