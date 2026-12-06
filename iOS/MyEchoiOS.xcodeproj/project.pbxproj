@@ -16,6 +16,7 @@
 		F00C05FBDD5146453AC10876 /* NavidromeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E24E11D2683F2B08DB5565C6 /* NavidromeClient.swift */; };
 		F36C79EC1DD24B0393E8AA6B /* MyEchoiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE101B3ED04D178D7DB6F99 /* MyEchoiOSApp.swift */; };
 		FE51CB22DFE2C1837FE97A79 /* iOSModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9557485246A94F308C1BE61 /* iOSModels.swift */; };
+		FEC65995B0857F97453C8DB8 /* EchoServerSyncClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8AF6351EBDFBFF107D52B3E /* EchoServerSyncClient.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -26,6 +27,7 @@
 		A36D6E2ED3E7E3BEBA6C809A /* iOSAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSAudioPlayer.swift; sourceTree = "<group>"; };
 		A9557485246A94F308C1BE61 /* iOSModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSModels.swift; sourceTree = "<group>"; };
 		C30DA447C6C0591A7A78F8B7 /* iOSEchoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSEchoStore.swift; sourceTree = "<group>"; };
+		C8AF6351EBDFBFF107D52B3E /* EchoServerSyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EchoServerSyncClient.swift; sourceTree = "<group>"; };
 		CAE101B3ED04D178D7DB6F99 /* MyEchoiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyEchoiOSApp.swift; sourceTree = "<group>"; };
 		E24E11D2683F2B08DB5565C6 /* NavidromeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeClient.swift; sourceTree = "<group>"; };
 		EF34E912AD942A9A15F81C17 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -64,6 +66,7 @@
 		4B00105573C80139F485486C /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				C8AF6351EBDFBFF107D52B3E /* EchoServerSyncClient.swift */,
 				A36D6E2ED3E7E3BEBA6C809A /* iOSAudioPlayer.swift */,
 				56FC05C8A2E6A086BC313052 /* iOSPodcastManager.swift */,
 				E24E11D2683F2B08DB5565C6 /* NavidromeClient.swift */,
@@ -167,6 +170,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FEC65995B0857F97453C8DB8 /* EchoServerSyncClient.swift in Sources */,
 				F36C79EC1DD24B0393E8AA6B /* MyEchoiOSApp.swift in Sources */,
 				F00C05FBDD5146453AC10876 /* NavidromeClient.swift in Sources */,
 				82DB9282B6AF973C9DBD1BFB /* WiFiSyncManager.swift in Sources */,

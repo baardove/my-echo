@@ -190,24 +190,6 @@ actor WiFiSyncEngine {
         return try decoder.decode(MacRemoteSyncSelectResponse.self, from: data)
     }
 
-    func searchLidarrViaMac(serverURL: String, pin: String, query: String) async throws -> MacLidarrSearchResponse {
-        let encodedQ = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        let req = try buildRequest(serverURL: serverURL, path: "/api/v1/lidarr/search?q=\(encodedQ)", pin: pin)
-        let (data, resp) = try await session.data(for: req)
-        try validateHTTP(resp)
-        return try decoder.decode(MacLidarrSearchResponse.self, from: data)
-    }
-
-    func orderLidarrViaMac(serverURL: String, pin: String, request: MacLidarrOrderRequest) async throws -> MacLidarrOrderResponse {
-        var req = try buildRequest(serverURL: serverURL, path: "/api/v1/lidarr/order", pin: pin)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try encoder.encode(request)
-        let (data, resp) = try await session.data(for: req)
-        try validateHTTP(resp)
-        return try decoder.decode(MacLidarrOrderResponse.self, from: data)
-    }
-
     func subscribePodcastOnMac(serverURL: String, pin: String, request: MacPodcastSubscribeRequest) async throws -> MacPodcastSubscribeResponse {
         var req = try buildRequest(serverURL: serverURL, path: "/api/v1/podcasts/subscribe", pin: pin)
         req.httpMethod = "POST"

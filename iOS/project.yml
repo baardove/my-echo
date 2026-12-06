@@ -48,7 +48,7 @@ targets:
         CFBundleDisplayName: My Echo
         UIBackgroundModes:
           - audio
-        NSLocalNetworkUsageDescription: "My Echo discovers your Mac over local Wi-Fi to automatically sync your Hi-Fi music library, playlists, and podcasts."
+        NSLocalNetworkUsageDescription: "My Echo connects to your My Echo Server or Mac over local Wi-Fi to sync your Hi-Fi music library, playlists, and podcasts."
         NSBonjourServices:
           - _myecho-sync._tcp
         NSAppTransportSecurity:

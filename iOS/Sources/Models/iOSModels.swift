@@ -21,7 +21,156 @@ enum EchoiOSTheme {
     static let radiusSmall: CGFloat = 4
 }
 
-// MARK: - Wire Models (1:1 Compatible with macOS WirelessSyncServer)
+// MARK: - Library Search Sources (Selectable via Library Gear Menu)
+
+enum LibrarySearchSource: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case onDevice = "onDevice"
+    case server = "server"
+    case macLibrary = "macLibrary"
+    case navidrome = "navidrome"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .onDevice: return "On Device"
+        case .server: return "Server"
+        case .macLibrary: return "Mac Library"
+        case .navidrome: return "Navidrome"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .onDevice: return "Offline albums & tracks on this device"
+        case .server: return "My Echo Server catalog"
+        case .macLibrary: return "Search full Mac library"
+        case .navidrome: return "Navidrome streaming server"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .onDevice: return "iphone"
+        case .server: return "server.rack"
+        case .macLibrary: return "desktopcomputer"
+        case .navidrome: return "antenna.radiowaves.left.and.right"
+        }
+    }
+}
+
+// MARK: - Sync Source Selection (My Echo Server Primary + Optional Mac Wi-Fi Sync)
+
+enum iOSSyncSource: String, Codable, CaseIterable, Identifiable, Sendable {
+    case echoServer = "echoServer"
+    case macWiFi = "macWiFi"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .echoServer: return "My Echo Server"
+        case .macWiFi: return "My Echo on Mac"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .echoServer: return "Echo Server"
+        case .macWiFi: return "Mac Wi-Fi"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .echoServer: return "server.rack"
+        case .macWiFi: return "desktopcomputer"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .echoServer: return "Unraid / Docker server · works without Mac running"
+        case .macWiFi: return "Direct Mac Wi-Fi / Tailscale sync · no server required"
+        }
+    }
+}
+
+enum EchoServerAudioQuality: String, Codable, CaseIterable, Identifiable, Sendable {
+    case original = "original"
+    case mp3320 = "mp3_320"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .original: return "Original Lossless (FLAC / Raw)"
+        case .mp3320: return "High · 320 kbps MP3"
+        }
+    }
+
+    var transcodeMP3: Bool {
+        self == .mp3320
+    }
+}
+
+struct EchoServerOfflineSelection: Codable, Hashable, Sendable {
+    var pinnedAlbumKeys: Set<String> = []
+    var pinnedPlaylistIDs: Set<String> = []
+    var pinnedTrackIDs: Set<String> = []
+
+    var isEmpty: Bool {
+        pinnedAlbumKeys.isEmpty && pinnedPlaylistIDs.isEmpty && pinnedTrackIDs.isEmpty
+    }
+}
+
+struct EchoServerPingPayload: Codable, Sendable {
+    var app: String
+    var serverKind: String
+    var serverName: String
+    var manifestVersion: String
+    var trackCount: Int
+    var playlistCount: Int
+    var totalBytes: Int64
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decodeIfPresent(String.self, forKey: .app) ?? "My Echo Server"
+        serverKind = try c.decodeIfPresent(String.self, forKey: .serverKind) ?? "echo-server"
+        serverName = try c.decodeIfPresent(String.self, forKey: .serverName) ?? "My Echo Server"
+        manifestVersion = try c.decodeIfPresent(String.self, forKey: .manifestVersion) ?? ""
+        trackCount = try c.decodeIfPresent(Int.self, forKey: .trackCount) ?? 0
+        playlistCount = try c.decodeIfPresent(Int.self, forKey: .playlistCount) ?? 0
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
+    }
+}
+
+struct EchoServerFullCatalogPayload: Codable, Sendable {
+    var serverName: String
+    var serverKind: String
+    var catalogVersion: String
+    var generatedAt: Date
+    var tracks: [SyncedTrack]
+    var playlists: [SyncedPlaylist]
+    var podcastFeeds: [SyncedPodcastFeed]
+    var albumEditorial: [SyncedAlbumEditorial]
+    var artistEditorial: [SyncedArtistEditorial]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverName = try c.decodeIfPresent(String.self, forKey: .serverName) ?? "My Echo Server"
+        serverKind = try c.decodeIfPresent(String.self, forKey: .serverKind) ?? "echo-server"
+        catalogVersion = try c.decodeIfPresent(String.self, forKey: .catalogVersion) ?? ""
+        generatedAt = try c.decodeIfPresent(Date.self, forKey: .generatedAt) ?? Date()
+        tracks = try c.decodeIfPresent([SyncedTrack].self, forKey: .tracks) ?? []
+        playlists = try c.decodeIfPresent([SyncedPlaylist].self, forKey: .playlists) ?? []
+        podcastFeeds = try c.decodeIfPresent([SyncedPodcastFeed].self, forKey: .podcastFeeds) ?? []
+        albumEditorial = try c.decodeIfPresent([SyncedAlbumEditorial].self, forKey: .albumEditorial) ?? []
+        artistEditorial = try c.decodeIfPresent([SyncedArtistEditorial].self, forKey: .artistEditorial) ?? []
+    }
+}
+
+// MARK: - Wire Models (1:1 Compatible with macOS WirelessSyncServer & My Echo Server)
 
 struct SyncedTrack: Identifiable, Codable, Hashable, Sendable {
     var id: String
@@ -44,6 +193,75 @@ struct SyncedTrack: Identifiable, Codable, Hashable, Sendable {
     var fileSize: Int64
     var modifiedAt: Date
     var artworkHash: String?
+
+    init(
+        id: String,
+        title: String,
+        artist: String,
+        albumArtist: String,
+        album: String,
+        trackNumber: Int? = nil,
+        discNumber: Int? = nil,
+        year: Int? = nil,
+        genre: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
+        duration: TimeInterval,
+        format: String,
+        fileExtension: String,
+        sampleRate: Int? = nil,
+        bitDepth: Int? = nil,
+        bitrate: Int? = nil,
+        fileSize: Int64,
+        modifiedAt: Date,
+        artworkHash: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.albumArtist = albumArtist
+        self.album = album
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
+        self.year = year
+        self.genre = genre
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.duration = duration
+        self.format = format
+        self.fileExtension = fileExtension
+        self.sampleRate = sampleRate
+        self.bitDepth = bitDepth
+        self.bitrate = bitrate
+        self.fileSize = fileSize
+        self.modifiedAt = modifiedAt
+        self.artworkHash = artworkHash
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        albumArtist = try c.decodeIfPresent(String.self, forKey: .albumArtist) ?? ""
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        trackNumber = try c.decodeIfPresent(Int.self, forKey: .trackNumber)
+        discNumber = try c.decodeIfPresent(Int.self, forKey: .discNumber)
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        genre = try c.decodeIfPresent(String.self, forKey: .genre)
+        artistNationality = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        audience = try c.decodeIfPresent([String].self, forKey: .audience)
+        duration = try c.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? "flac"
+        let rawExt = try c.decodeIfPresent(String.self, forKey: .fileExtension) ?? ""
+        fileExtension = rawExt.isEmpty ? format.lowercased() : rawExt
+        sampleRate = try c.decodeIfPresent(Int.self, forKey: .sampleRate)
+        bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth)
+        bitrate = try c.decodeIfPresent(Int.self, forKey: .bitrate)
+        fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize) ?? 0
+        modifiedAt = try c.decodeIfPresent(Date.self, forKey: .modifiedAt) ?? Date()
+        artworkHash = try c.decodeIfPresent(String.self, forKey: .artworkHash)
+    }
 
     var effectiveArtist: String {
         let aa = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,6 +310,21 @@ struct SyncedPlaylist: Identifiable, Codable, Hashable, Sendable {
     var name: String
     var description: String
     var trackIDs: [String]
+
+    init(id: String, name: String, description: String = "", trackIDs: [String] = []) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.trackIDs = trackIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        trackIDs = try c.decodeIfPresent([String].self, forKey: .trackIDs) ?? []
+    }
 }
 
 struct SyncedPodcastFeed: Identifiable, Codable, Hashable, Sendable {
@@ -104,6 +337,41 @@ struct SyncedPodcastFeed: Identifiable, Codable, Hashable, Sendable {
     var artworkHash: String?
     var episodesToKeep: Int
     var isSelectedForAutoSync: Bool
+
+    init(
+        id: String,
+        title: String,
+        author: String = "",
+        description: String = "",
+        feedURL: String,
+        artworkURL: String? = nil,
+        artworkHash: String? = nil,
+        episodesToKeep: Int = 3,
+        isSelectedForAutoSync: Bool = true
+    ) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.description = description
+        self.feedURL = feedURL
+        self.artworkURL = artworkURL
+        self.artworkHash = artworkHash
+        self.episodesToKeep = episodesToKeep
+        self.isSelectedForAutoSync = isSelectedForAutoSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        feedURL = try c.decodeIfPresent(String.self, forKey: .feedURL) ?? ""
+        artworkURL = try c.decodeIfPresent(String.self, forKey: .artworkURL)
+        artworkHash = try c.decodeIfPresent(String.self, forKey: .artworkHash)
+        episodesToKeep = try c.decodeIfPresent(Int.self, forKey: .episodesToKeep) ?? 3
+        isSelectedForAutoSync = try c.decodeIfPresent(Bool.self, forKey: .isSelectedForAutoSync) ?? false
+    }
 }
 
 struct SyncedEpisode: Identifiable, Codable, Hashable, Sendable {
@@ -179,6 +447,53 @@ struct SyncedAlbumEditorial: Identifiable, Codable, Hashable, Sendable {
 
     var id: String { albumKey }
 
+    init(
+        albumKey: String,
+        releaseDate: String? = nil,
+        label: String? = nil,
+        genres: [String] = [],
+        albumFans: Int? = nil,
+        artistFans: Int? = nil,
+        artistAlbumCount: Int? = nil,
+        albumSummary: String? = nil,
+        artistSummary: String? = nil,
+        artistImageURL: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
+        fetchedAt: Date = Date()
+    ) {
+        self.albumKey = albumKey
+        self.releaseDate = releaseDate
+        self.label = label
+        self.genres = genres
+        self.albumFans = albumFans
+        self.artistFans = artistFans
+        self.artistAlbumCount = artistAlbumCount
+        self.albumSummary = albumSummary
+        self.artistSummary = artistSummary
+        self.artistImageURL = artistImageURL
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.fetchedAt = fetchedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        albumKey = try c.decode(String.self, forKey: .albumKey)
+        releaseDate = try c.decodeIfPresent(String.self, forKey: .releaseDate)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
+        albumFans = try c.decodeIfPresent(Int.self, forKey: .albumFans)
+        artistFans = try c.decodeIfPresent(Int.self, forKey: .artistFans)
+        artistAlbumCount = try c.decodeIfPresent(Int.self, forKey: .artistAlbumCount)
+        albumSummary = try c.decodeIfPresent(String.self, forKey: .albumSummary)
+        artistSummary = try c.decodeIfPresent(String.self, forKey: .artistSummary)
+        artistImageURL = try c.decodeIfPresent(String.self, forKey: .artistImageURL)
+        artistNationality = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        audience = try c.decodeIfPresent([String].self, forKey: .audience)
+        fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? Date()
+    }
+
     var hasDisplayableContent: Bool {
         albumSummary != nil || artistSummary != nil || label != nil || releaseDate != nil || !genres.isEmpty || albumFans != nil || artistFans != nil || artistNationality != nil || !(audience ?? []).isEmpty
     }
@@ -195,6 +510,38 @@ struct SyncedArtistEditorial: Identifiable, Codable, Hashable, Sendable {
     var fetchedAt: Date
 
     var id: String { artistKey }
+
+    init(
+        artistKey: String,
+        summary: String? = nil,
+        fans: Int? = nil,
+        albumCount: Int? = nil,
+        imageURL: String? = nil,
+        artistNationality: String? = nil,
+        audience: [String]? = nil,
+        fetchedAt: Date = Date()
+    ) {
+        self.artistKey = artistKey
+        self.summary = summary
+        self.fans = fans
+        self.albumCount = albumCount
+        self.imageURL = imageURL
+        self.artistNationality = artistNationality
+        self.audience = audience
+        self.fetchedAt = fetchedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artistKey = try c.decode(String.self, forKey: .artistKey)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        fans = try c.decodeIfPresent(Int.self, forKey: .fans)
+        albumCount = try c.decodeIfPresent(Int.self, forKey: .albumCount)
+        imageURL = try c.decodeIfPresent(String.self, forKey: .imageURL)
+        artistNationality = try c.decodeIfPresent(String.self, forKey: .artistNationality)
+        audience = try c.decodeIfPresent([String].self, forKey: .audience)
+        fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? Date()
+    }
 
     var hasDisplayableContent: Bool {
         summary != nil || fans != nil || albumCount != nil || artistNationality != nil || !(audience ?? []).isEmpty
@@ -370,11 +717,12 @@ struct SyncedAlbumGroup: Identifiable, Hashable {
     }
 }
 
-// MARK: - Unified Playable Queue Item (Offline Local File OR Navidrome Tailscale Stream)
+// MARK: - Unified Playable Queue Item (Offline Local File, Echo Server Stream, OR Navidrome Stream)
 
 struct PlayableItem: Identifiable, Hashable, Sendable {
     enum SourceKind: Hashable, Sendable {
         case localFile(URL)
+        case echoServerStream(trackID: String, url: URL)
         case navidromeStream(songID: String, url: URL)
         case podcastStream(URL)
     }
@@ -395,7 +743,7 @@ struct PlayableItem: Identifiable, Hashable, Sendable {
     var isStreaming: Bool {
         switch source {
         case .localFile: return false
-        case .navidromeStream, .podcastStream: return true
+        case .echoServerStream, .navidromeStream, .podcastStream: return true
         }
     }
 }
@@ -555,7 +903,7 @@ struct NavidromeOfflineTrack: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Mac Remote Library Search, Sync Toggle & Lidarr Relay Models
+// MARK: - Mac Remote Library Search & Sync Toggle Models
 
 struct MacLibrarySearchAlbum: Identifiable, Codable, Hashable, Sendable {
     var id: String { albumKey }
@@ -612,47 +960,6 @@ struct MacRemoteSyncSelectResponse: Codable, Sendable {
     var ok: Bool
     var manifestVersion: String
     var message: String
-}
-
-struct MacLidarrAlbumItem: Identifiable, Codable, Hashable, Sendable {
-    var id: String
-    var foreignAlbumId: String
-    var title: String
-    var artistName: String
-    var releaseYear: Int?
-    var coverURL: String?
-    var monitored: Bool
-    var inLibrary: Bool
-}
-
-struct MacLidarrTrackItem: Identifiable, Codable, Hashable, Sendable {
-    var id: String
-    var title: String
-    var artistName: String
-    var albumTitle: String
-    var duration: TimeInterval
-    var coverURL: String?
-}
-
-struct MacLidarrSearchResponse: Codable, Sendable {
-    var configured: Bool
-    var albums: [MacLidarrAlbumItem]
-    var tracks: [MacLidarrTrackItem]
-    var message: String?
-}
-
-struct MacLidarrOrderRequest: Codable, Sendable {
-    var foreignAlbumId: String?
-    var title: String
-    var artistName: String
-    var albumTitle: String?
-}
-
-struct MacLidarrOrderResponse: Codable, Sendable {
-    var ok: Bool
-    var message: String
-    var albumTitle: String?
-    var artistName: String?
 }
 
 // MARK: - Online Podcast Directory Search & Sync-Back to Mac Models

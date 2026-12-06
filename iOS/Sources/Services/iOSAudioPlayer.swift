@@ -28,6 +28,7 @@ final class iOSAudioPlayer: NSObject, AVAudioPlayerDelegate {
     var crossfadeDuration: TimeInterval = 4.0
 
     var onNavidromeStreamPlayed: ((String) -> Void)?
+    var onEchoServerStreamPlayed: ((String) -> Void)?
 
     private var originalQueue: [PlayableItem] = []
     private var localPlayer: AVAudioPlayer?
@@ -105,7 +106,7 @@ final class iOSAudioPlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     nonisolated private func configureAudioSession() {
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .default, options: [])
@@ -360,7 +361,7 @@ final class iOSAudioPlayer: NSObject, AVAudioPlayerDelegate {
                 playWithAVPlayer(url: fileURL, item: item)
             }
 
-        case .navidromeStream(_, let streamURL), .podcastStream(let streamURL):
+        case .echoServerStream(_, let streamURL), .navidromeStream(_, let streamURL), .podcastStream(let streamURL):
             cancelCrossfade()
             localPlayer?.delegate = nil
             localPlayer?.stop()
@@ -479,10 +480,17 @@ final class iOSAudioPlayer: NSObject, AVAudioPlayerDelegate {
             }
             if !scrobbledCurrentStream,
                let cur = currentItem,
-               case .navidromeStream(let songID, _) = cur.source,
                currentTime >= min(30, max(10, duration * 0.5)) {
-                scrobbledCurrentStream = true
-                onNavidromeStreamPlayed?(songID)
+                switch cur.source {
+                case .navidromeStream(let songID, _):
+                    scrobbledCurrentStream = true
+                    onNavidromeStreamPlayed?(songID)
+                case .echoServerStream(let trackID, _):
+                    scrobbledCurrentStream = true
+                    onEchoServerStreamPlayed?(trackID)
+                case .localFile, .podcastStream:
+                    break
+                }
             }
         }
     }
